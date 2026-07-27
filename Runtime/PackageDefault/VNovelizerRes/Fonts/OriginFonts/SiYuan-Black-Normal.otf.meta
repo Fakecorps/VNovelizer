@@ -1,5 +1,5 @@
 fileFormatVersion: 2
-guid: b930e664306f5334cb6cf445d6200581
+guid: 18f0cfcec32e1b748a07c80c0de55d33
 TrueTypeFontImporter:
   externalObjects: {}
   serializedVersion: 4
@@ -9,7 +9,7 @@ TrueTypeFontImporter:
   characterPadding: 1
   includeFontData: 1
   fontNames:
-  - Alibaba PuHuiTi 3.0
+  - Source Han Sans CN
   fallbackFontReferences: []
   customCharacters: 
   fontRenderingMode: 0
