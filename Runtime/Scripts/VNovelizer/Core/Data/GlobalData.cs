@@ -23,17 +23,23 @@ public class GlobalData
     public bool IsFullScreen = true;
     public int ScreenWidth = 1920;
     public int ScreenHeight = 1080;
+
+    // 语言设置（空 = 未手动选择，走 LocalizationSettings 默认/系统语言）
+    public string LanguageCode = "";
     
     // 游戏进度数据
     public List<string> UnlockedCGs = new List<string>();
     public List<string> UnlockedScenes = new List<string>();
     public List<string> UnlockedMusic = new List<string>();
     public List<string> ReadLineIDs = new List<string>();
+    // 老版本没有记录剧本名。保留原记录，避免把同名行自动归入错误的剧本。
+    public List<string> ReadScriptLines = new List<string>();
     
     // 游戏标志（用于剧情分支等）
     public Dictionary<string, bool> Flags = new Dictionary<string, bool>();
     public Dictionary<string, int> IntFlags = new Dictionary<string, int>();
     public Dictionary<string, string> StringFlags = new Dictionary<string, string>();
+    public Dictionary<string, float> FloatFlags = new Dictionary<string, float>();
     
     /// <summary>
     /// 设置游戏标志（bool类型）
@@ -114,6 +120,30 @@ public class GlobalData
     public string GetStringFlag(string flagName)
     {
         return StringFlags.ContainsKey(flagName) ? StringFlags[flagName] : "";
+    }
+
+    /// <summary>
+    /// 设置游戏标志（float类型）
+    /// </summary>
+    public void SetFloatFlag(string flagName, float value)
+    {
+        if (FloatFlags.ContainsKey(flagName))
+        {
+            FloatFlags[flagName] = value;
+        }
+        else
+        {
+            FloatFlags.Add(flagName, value);
+        }
+    }
+
+    /// <summary>
+    /// 获取游戏标志（float类型）
+    /// </summary>
+    /// <returns>标志值，如果不存在则返回 0</returns>
+    public float GetFloatFlag(string flagName)
+    {
+        return FloatFlags.ContainsKey(flagName) ? FloatFlags[flagName] : 0f;
     }
 
     public List<HistoryEntry> HistoryLog = new List<HistoryEntry>();

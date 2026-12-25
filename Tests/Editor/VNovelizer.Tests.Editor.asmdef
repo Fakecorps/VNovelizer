@@ -1,0 +1,18 @@
+{
+    "name": "VNovelizer.Tests.Editor",
+    "references": [
+        "VNovelizer.Runtime",
+        "VNovelizer.Editor"
+    ],
+    "includePlatforms": ["Editor"],
+    "optionalUnityReferences": ["TestAssemblies"],
+    "autoReferenced": false,
+    "defineConstraints": ["UNITY_INCLUDE_TESTS", "PRIME_TWEEN_INSTALLED"],
+    "versionDefines": [
+        {
+            "name": "com.kyrylokuzyk.primetween",
+            "expression": "1.4.11",
+            "define": "PRIME_TWEEN_INSTALLED"
+        }
+    ]
+}

@@ -188,7 +188,7 @@ public class PausePanel : BasePanel
         
         // 【Bug修复】截图已经在打开PausePanel之前完成，这里不需要再次截屏
         // 打开保存面板
-        UIManager.GetInstance().ShowPanel<SaveLoadPanel>("SaveLoadPanel", VNProjectConfig.Instance.UI_SaveLoadPath, E_UI_Layer.Top, (panel) =>
+        UIManager.GetInstance().Show<SaveLoadPanel>((panel) =>
         {
             panel.SetMode(SaveLoadPanel.Mode.Save);
         });
@@ -210,7 +210,7 @@ public class PausePanel : BasePanel
         gameObject.SetActive(false);
         
         // 打开加载面板
-        UIManager.GetInstance().ShowPanel<SaveLoadPanel>("SaveLoadPanel", VNProjectConfig.Instance.UI_SaveLoadPath, E_UI_Layer.Top, (panel) =>
+        UIManager.GetInstance().Show<SaveLoadPanel>((panel) =>
         {
             panel.SetMode(SaveLoadPanel.Mode.Load);
         });
@@ -232,34 +232,16 @@ public class PausePanel : BasePanel
         gameObject.SetActive(false);
         
         // 打开设置面板
-        string path = VNProjectConfig.Instance != null ? VNProjectConfig.Instance.UI_SettingsPath : "VNPrefabs/UI/Settings";
-        if (string.IsNullOrEmpty(path)) path = "VNPrefabs/UI/Settings";
-        UIManager.GetInstance().ShowPanel<SettingsPanel>("SettingsPanel", path, E_UI_Layer.Top, null);
+        UIManager.GetInstance().Show<SettingsPanel>();
     }
     
     /// <summary>
-    /// 退出按钮点击 - 返回主菜单场景
+    /// 退出按钮点击 - 返回主菜单（场景无关：主菜单是面板而非场景，当前场景直接切换）。
+    /// 清理逻辑统一收口在 VNManager.ReturnToMainMenu（与 exit() 命令共用）。
     /// </summary>
     private void OnExitBtnClick()
     {
-        // 关闭暂停面板
-        UIManager.GetInstance().HidePanel("PausePanel");
-        
-        // 恢复游戏状态
-        if (GameStateManager.GetInstance() != null && 
-            GameStateManager.GetInstance().CurrentState == GameState.Pause)
-        {
-            GameStateManager.GetInstance().RestoreState();
-            AnimationCompat.StopAll();
-            VNAPI.ClearAllEffects();
-            PoolManager.GetInstance().Clear();
-        }
-        
-
-        // 加载主菜单场景
-        SceneManager.LoadScene("VNMainMenu");
-        
-        Debug.Log("[PausePanel] 返回主菜单场景");
+        VNManager.GetInstance().ReturnToMainMenu();
     }
     
     #endregion

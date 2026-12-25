@@ -4,8 +4,8 @@ using UnityEngine.UIElements;
 using UnityEditor.UIElements;
 using System.IO;
 using System.Linq;
-using System.Data;
-using ExcelDataReader;
+using System;
+using VNovelizer.Editor.RowPerformanceEditor;
 using System.Collections.Generic;
 
 public class ScriptManagerWindow : EditorWindow
@@ -18,32 +18,66 @@ public class ScriptManagerWindow : EditorWindow
     private string excelFolderPath;
 
     private FileInfo selectedFile;
+    private Label resultLabel;
+    private string _query = "";
+    private bool _allColumns;
+    private bool _missingConfig;
+    private bool _refreshPending;
+
+    private void OnEnable() => ScriptFiles.Changed += ScheduleRefresh;
+    private void OnDisable() => ScriptFiles.Changed -= ScheduleRefresh;
+    private void ScheduleRefresh()
+    {
+        if (_refreshPending || scriptList == null) return;
+        _refreshPending = true;
+        rootVisualElement.schedule.Execute(() =>
+        {
+            _refreshPending = false;
+            RefreshList();
+            ShowFailures();
+        });
+    }
+
+    private void ShowFailures()
+    {
+        var errors = ScriptFiles.Failures.Where(pair => File.Exists(pair.Key) &&
+            Path.GetFullPath(pair.Key).StartsWith(excelFolderPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToList();
+        resultLabel.text = errors.Count == 0 ? "" : string.Join("\n", errors.Select(pair =>
+            Path.GetRelativePath(excelFolderPath,pair.Key) + " · " + pair.Value));
+        resultLabel.style.display = errors.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+    }
+
+    private void OnFocus()
+    {
+        if (_missingConfig && VNProjectConfig.TryGetInstance(out var c) &&
+            Directory.Exists(c.GetExcelFolderPath()) && Directory.Exists(c.GetCsvOutputPath())) CreateGUI();
+    }
 
     [MenuItem("VNovelizer/剧本管理器 (Script Manager)", false, 22)]
     public static void ShowWindow()
     {
         var wnd = GetWindow<ScriptManagerWindow>();
         wnd.titleContent = new GUIContent("剧本管理器");
-        wnd.minSize = new Vector2(1000, 600);
+        wnd.minSize = new Vector2(760, 480);
     }
 
     public void CreateGUI()
     {
         // 1. 初始化路径
-        var config = VNProjectConfig.Instance;
-        if (config == null || config.ExcelSourceFolder == null)
+        rootVisualElement.Clear();
+        scriptList = null;
+        _missingConfig = !VNProjectConfig.TryGetInstance(out var config) ||
+            !Directory.Exists(config.GetExcelFolderPath()) || !Directory.Exists(config.GetCsvOutputPath());
+        if (_missingConfig)
         {
-            var error = new Label("请先在 VNProjectConfig 中配置 Excel 源文件夹！")
-            {
-                style = { color = Color.red, fontSize = 16, unityTextAlign = TextAnchor.MiddleCenter, paddingTop = 50 }
-            };
-            rootVisualElement.Add(error);
+            rootVisualElement.Add(new HelpBox("请先设置 Excel 源目录与 CSV 输出目录。若配置引用丢失，请先在项目设置中修复。",HelpBoxMessageType.Warning));
+            rootVisualElement.Add(new Button(() => SettingsService.OpenProjectSettings("Project/VNovelizer")) {text="配置路径或修复旧配置"});
+            rootVisualElement.Add(new Button(CreateGUI){text="重新检查"});
+            rootVisualElement.Add(new Button(VNovelizerSetup.ShowWindow){text="打开向导或创建示例"});
             return;
         }
+        excelFolderPath = Path.GetFullPath(config.GetExcelFolderPath());
 
-        excelFolderPath = Path.GetFullPath(AssetDatabase.GetAssetPath(config.ExcelSourceFolder));
-
-        // --- 根布局 ---
         var root = rootVisualElement;
         root.style.backgroundColor = new Color(0.2f, 0.2f, 0.2f);
 
@@ -64,13 +98,29 @@ public class ScriptManagerWindow : EditorWindow
         toolbar.style.paddingRight = 5;
 
         var createBtn = new Button(CreateNewScript) { text = "新建", style = { flexGrow = 1 } };
-        var convertBtn = new Button(ConvertScripts) { text = "转换", style = { width = 60, backgroundColor = new Color(0.2f, 0.5f, 0.2f) } };
+        var convertBtn = new Button(ConvertScripts) { text = "全部转换", style = { width = 84, backgroundColor = new Color(0.2f, 0.5f, 0.2f) } };
         var refreshBtn = new Button(RefreshList) { text = "刷新", style = { width = 50 } };
 
         toolbar.Add(createBtn);
         toolbar.Add(convertBtn);
         toolbar.Add(refreshBtn);
         leftPane.Add(toolbar);
+        var search = new ToolbarSearchField { value = _query };
+        search.style.flexGrow = 0;
+        search.style.width = Length.Percent(100);
+        search.RegisterValueChangedCallback(e => { _query = e.newValue; RefreshList(); });
+        leftPane.Add(search);
+        var inspect = new Button(() =>
+        {
+            string backup = Path.GetFullPath("VNovelizerBackups");
+            if (Directory.Exists(backup)) EditorUtility.RevealInFinder(backup);
+            else ShowNotification(new GUIContent("还没有剧本备份"));
+        }) {text="查看改名备份与回收站"};
+        var backupActions = new VisualElement { style = { flexDirection = FlexDirection.Row } };
+        inspect.style.flexGrow = 1;
+        backupActions.Add(inspect);
+        backupActions.Add(new Button(ScriptFiles.ShowRestoreMenu) { text = "恢复剧本…" });
+        leftPane.Add(backupActions);
 
         // 列表
         scriptList = new ListView();
@@ -86,8 +136,8 @@ public class ScriptManagerWindow : EditorWindow
 
             var btnContainer = new VisualElement() { style = { flexDirection = FlexDirection.Row } };
             var renameBtn = new Button() { text = "改名", name = "Rename", style = { width = 36, height = 20 } };
-            var playBtn = new Button() { text = "试玩", name = "Play", style = { width = 36, height = 20, backgroundColor = new Color(0.2f, 0.2f, 0.5f) } };
-            var delBtn = new Button() { text = "删除", name = "Delete", style = { width = 36, height = 20, backgroundColor = new Color(0.6f, 0.2f, 0.2f) } };
+            var playBtn = new Button() { text = "从头试玩", name = "Play", style = { width = 65, height = 20, backgroundColor = new Color(0.2f, 0.2f, 0.5f) } };
+            var delBtn = new Button() { text = "移除", tooltip = "移入剧本回收站", name = "Delete", style = { width = 36, height = 20, backgroundColor = new Color(0.6f, 0.2f, 0.2f) } };
 
             btnContainer.Add(renameBtn);
             btnContainer.Add(playBtn);
@@ -96,31 +146,42 @@ public class ScriptManagerWindow : EditorWindow
             row.Add(icon);
             row.Add(nameLabel);
             row.Add(btnContainer);
+            nameLabel.style.minWidth = 0;
+            nameLabel.style.flexShrink = 1;
+            nameLabel.style.overflow = Overflow.Hidden;
+            nameLabel.style.textOverflow = TextOverflow.Ellipsis;
+            btnContainer.style.flexShrink = 0;
+            var review = new Button(() => {
+                if (row.userData is FileInfo book) ScriptSyncWindow.Open(book.FullName, VNProjectConfig.Instance.GetCsvOutputPath());
+            }) { text = "核对", tooltip = "查看 Excel、CSV 和同步基准，处理冲突" };
+            btnContainer.Insert(0,review);
+            playBtn.tooltip = "编辑模式先转换工作簿。运行时使用当前已导入的 CSV。";
+            nameLabel.RegisterCallback<MouseDownEvent>(e =>
+            {
+                if (e.button == 0 && e.clickCount == 2 && row.userData is FileInfo current)
+                    Application.OpenURL(current.FullName);
+            });
             return row;
         };
 
         scriptList.bindItem = (element, index) =>
         {
-            if (index >= excelFiles.Count) return;
+            if (index < 0 || index >= excelFiles.Count) { element.userData = null; return; }
             var file = excelFiles[index];
-            element.Q<Label>("Name").text = file.Name;
+            element.userData = file;
+            var label = element.Q<Label>("Name");
+            string path = Path.GetRelativePath(excelFolderPath,file.FullName);
+            bool failed = ScriptFiles.Failures.TryGetValue(file.FullName,out string error);
+            label.text = (failed ? "⚠ " : "") + path;
+            label.tooltip = file.FullName + (failed ? "\n" + error : "\n双击打开 Excel");
 
             element.Q<Button>("Rename").clickable = new Clickable(() => RenameScript(file));
             element.Q<Button>("Play").clickable = new Clickable(() => QuickPlay(file));
             element.Q<Button>("Delete").clickable = new Clickable(() => DeleteScript(file));
 
             // 双击打开
-            element.UnregisterCallback<MouseDownEvent>(OnItemMouseDown);
-            element.RegisterCallback<MouseDownEvent>(OnItemMouseDown);
-
-            void OnItemMouseDown(MouseDownEvent evt)
-            {
-                if (evt.clickCount == 2)
-                {
-                    Application.OpenURL(file.FullName);
-                }
-            }
         };
+        scriptList.unbindItem = (element,index) => element.userData = null;
 
         scriptList.itemsSource = excelFiles;
         scriptList.style.flexGrow = 1;
@@ -140,9 +201,34 @@ public class ScriptManagerWindow : EditorWindow
         rightPane.style.paddingBottom = 10;
 
         var previewLabel = new Label("预览区域 (只读)") { style = { unityFontStyleAndWeight = FontStyle.Bold, marginBottom = 5 } };
-        rightPane.Add(previewLabel);
+        var controls = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+        controls.Add(previewLabel);
+        var all = new Toggle("全部列"){ value = _allColumns };
+        all.RegisterValueChangedCallback(e => { _allColumns = e.newValue; if(selectedFile != null) LoadPreview(selectedFile); });
+        controls.Add(all);
+        controls.Add(new Button(() =>
+        {
+            if (selectedFile == null) { ShowNotification(new GUIContent("请先选择剧本")); return; }
+            if (!AutoExcelConverter.ForceConvertFile(selectedFile.FullName)) { ShowFailures(); return; }
+            var cfg = VNProjectConfig.Instance;
+            if (!ScriptLaunch.Check(ScriptFiles.Csv(selectedFile.FullName,cfg.GetCsvOutputPath()),"",true,out string error))
+            { statusLabel.text = error; return; }
+            Undo.RecordObject(cfg,"设置默认剧本");
+            cfg.DefaultScriptName = Path.GetFileNameWithoutExtension(selectedFile.Name);
+            cfg.DefaultLineId = "";
+            EditorUtility.SetDirty(cfg);
+            AssetDatabase.SaveAssetIfDirty(cfg);
+            ShowNotification(new GUIContent("默认开局 · " + cfg.DefaultScriptName));
+        }) {text="设为默认开局"});
+        controls.Add(new Button(() => SettingsService.OpenProjectSettings("Project/VNovelizer")) {text="项目设置"});
+        rightPane.Add(controls);
+        resultLabel = new Label {style={color=new Color(1f,.7f,.42f),whiteSpace=WhiteSpace.Normal}};
+        var results = new ScrollView {style={maxHeight=90}};
+        results.Add(resultLabel);
+        rightPane.Add(results);
+        ShowFailures();
 
-        statusLabel = new Label("就绪") { style = { height = 20, color = Color.green } };
+        statusLabel = new Label("就绪") { style = { minHeight = 22, whiteSpace = WhiteSpace.Normal } };
         rightPane.Add(statusLabel);
 
         previewTable = new MultiColumnListView();
@@ -155,19 +241,53 @@ public class ScriptManagerWindow : EditorWindow
         RefreshList();
     }
 
+    /// <summary>
+    /// 双击预览行 → 打开「行演出编辑器」编辑该行的 Command 列。
+    ///
+    /// 共用三方合并，确保编辑目标与选中的源表一致。
+    /// </summary>
+    private void OnPreviewRowChosen(System.Collections.Generic.IEnumerable<object> chosen)
+    {
+        if (selectedFile == null) return;
+
+        List<string> row = null;
+        foreach (var item in chosen) { row = item as List<string>; break; }
+        if (row == null || row.Count == 0) return;
+
+        string lineId = row[0];
+        if (string.IsNullOrWhiteSpace(lineId)) return;
+
+        if (!EditorApplication.isPlaying && !AutoExcelConverter.ForceConvertFile(selectedFile.FullName))
+        {
+            statusLabel.text = "无法同步预览，请核对差异或修复表头后重试。";
+            ShowFailures();
+            return;
+        }
+        string csvPath = ScriptFiles.Csv(selectedFile.FullName, VNProjectConfig.Instance.GetCsvOutputPath());
+        RowPerfEditorWindow.OpenForRow(csvPath, lineId);
+    }
+
     private void RefreshList()
     {
         if (!Directory.Exists(excelFolderPath)) return;
 
-        var dir = new DirectoryInfo(excelFolderPath);
-        excelFiles = dir.GetFiles("*.*")
-            .Where(f => (f.Extension == ".xlsx" || f.Extension == ".xls") && !f.Name.StartsWith("~$"))
-            .OrderByDescending(f => f.LastWriteTime)
-            .ToList();
-
+        string selected = selectedFile?.FullName;
+        excelFiles = ScriptFiles.Books(excelFolderPath)
+            .Where(p => Path.GetRelativePath(excelFolderPath,p).IndexOf(_query ?? "",StringComparison.OrdinalIgnoreCase)>=0)
+            .Select(p => new FileInfo(p)).ToList();
+        int index = excelFiles.FindIndex(f => ScriptFiles.Paths.Equals(f.FullName,selected));
+        scriptList.ClearSelection();
         scriptList.itemsSource = excelFiles;
         scriptList.Rebuild();
-        statusLabel.text = $"刷新完成，共 {excelFiles.Count} 个剧本";
+        if (index >= 0) scriptList.SetSelection(index);
+        else
+        {
+            selectedFile = null;
+            previewTable.itemsSource = null;
+            previewTable.columns.Clear();
+            statusLabel.text = excelFiles.Count == 0 ? "没有匹配的剧本，可新建或调整搜索。" : $"共 {excelFiles.Count} 个剧本，选择后预览";
+        }
+        ShowFailures();
     }
 
     private void OnSelectionChanged(IEnumerable<object> selection)
@@ -184,74 +304,93 @@ public class ScriptManagerWindow : EditorWindow
     {
         previewTable.columns.Clear();
         previewTable.itemsSource = null;
-
         try
         {
-            using (var stream = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            var book = new ExcelToCsvConverter.Book(file.FullName);
+            var headers = book.Rows[0].ToList();
+            int command = book.Command;
+            var tableData = book.Rows.Skip(1).Where(r => !ScriptParser.IsBlankRow(r)).Select(r => r.ToList()).ToList();
+            var csv = ScriptFiles.Csv(file.FullName, VNProjectConfig.Instance.GetCsvOutputPath());
+            var state = "尚未转换";
+            var differences = new HashSet<string>();
+            if (File.Exists(csv))
             {
-                using (var reader = ExcelReaderFactory.CreateReader(stream))
+                var doc = new RowScriptDocument(csv);
+                foreach (var row in doc.Rows)
                 {
-                    List<List<string>> tableData = new List<List<string>>();
-                    List<string> headers = new List<string>();
-                    bool isFirstRow = true;
-
-                    while (reader.Read())
-                    {
-                        var rowList = new List<string>();
-                        for (int i = 0; i < reader.FieldCount; i++)
-                        {
-                            object val = reader.GetValue(i);
-                            rowList.Add(val != null ? val.ToString() : "");
-                        }
-
-                        if (isFirstRow)
-                        {
-                            headers = rowList;
-                            isFirstRow = false;
-                        }
-                        else
-                        {
-                            tableData.Add(rowList);
-                        }
-                    }
-
-                    if (headers.Count == 0) return;
-
-                    for (int c = 0; c < headers.Count; c++)
-                    {
-                        string headerName = headers[c];
-                        if (string.IsNullOrEmpty(headerName)) headerName = $"Col {c}";
-
-                        var col = new Column { name = headerName, title = headerName, width = 100 };
-
-                        int colIndex = c;
-                        col.makeCell = () => new Label();
-                        col.bindCell = (e, i) =>
-                        {
-                            if (previewTable.itemsSource == null || i >= previewTable.itemsSource.Count) return;
-                            var rowData = (List<string>)previewTable.itemsSource[i];
-                            if (colIndex < rowData.Count)
-                                (e as Label).text = rowData[colIndex];
-                        };
-                        previewTable.columns.Add(col);
-                    }
-
-                    previewTable.itemsSource = tableData;
-                    previewTable.Rebuild();
-                    statusLabel.text = $"已加载预览：{file.Name}";
+                    string id = row[0].Trim();
+                    if (!book.ById.TryGetValue(id, out int i) || row[doc.CommandIndex] != book.Rows[i][command])
+                        differences.Add(id);
                 }
+                var known = new HashSet<string>(doc.Rows.Select(row => row[0].Trim()));
+                foreach (var id in book.ById.Keys) if (!known.Contains(id)) differences.Add(id);
+                state = differences.Count == 0 ? "命令已同步" : $"有 {differences.Count} 行不同，点「核对」";
             }
+            var order = _allColumns ? Enumerable.Range(0,headers.Count) : new[]{0,1,command-4,command};
+            foreach (int c in order)
+            {
+                string headerName = headers[c];
+                if (string.IsNullOrEmpty(headerName)) headerName = $"Col {c}";
+
+                var col = new Column { name = headerName, title = headerName, width = c == 0 ? 87 : c == 1 ? 98 : c == command - 4 ? 244 : c == command ? 230 : 100 };
+
+                int colIndex = c;
+                col.makeCell = () => new Label();
+                col.bindCell = (e, i) =>
+                {
+                    if (previewTable.itemsSource == null || i >= previewTable.itemsSource.Count) return;
+                    var rowData = (List<string>)previewTable.itemsSource[i];
+                    var label = e as Label;
+                    label.text = (colIndex == 0 && differences.Contains(rowData[0].Trim()) ? "⚠ " : "") + rowData[colIndex];
+
+                    // Command 列：提示可双击进入行演出编辑器（图形化编排）
+                    label.tooltip = label.text;
+                    bool isCommandColumn = headerName.IndexOf("command",
+                        System.StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (isCommandColumn)
+                    {
+                        label.tooltip = label.text + "\n双击本行任意单元格可打开「行演出编辑器」以图形方式编排命令。\n" +
+                                        "两边都改过时，请点击「核对」选择保留的版本。";
+                        label.style.color = new Color(0.6f, 0.78f, 0.95f);
+                    }
+                };
+                previewTable.columns.Add(col);
+            }
+
+            previewTable.itemsSource = tableData;
+            previewTable.Rebuild();
+            statusLabel.text = $"{file.Name} · {state} · 双击行同步并编辑";
+
+            // 双击预览行 → 打开该行的行演出编辑器（图形化编排 Command 列）
+            previewTable.itemsChosen -= OnPreviewRowChosen;
+            previewTable.itemsChosen += OnPreviewRowChosen;
         }
         catch (System.Exception e)
         {
+            // 【Fix-51】展示真实异常而非一律误导为"文件被占用"（如编码提供程序缺失、格式损坏等）
             Debug.LogError($"预览失败: {e.Message}");
-            statusLabel.text = "预览失败：文件被占用";
+            statusLabel.text = $"预览失败：{e.Message}";
         }
+    }
+
+    /// <summary>
+    /// 剧本模板路径：包内模板（Editor/Templates）优先——新流程不再要求复制到 Assets；
+    /// 旧版已复制到项目的模板仍可用（兜底）。
+    /// </summary>
+    private static string GetScriptTemplatePath()
+    {
+        var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(ScriptManagerWindow).Assembly);
+        if (packageInfo != null && !string.IsNullOrEmpty(packageInfo.resolvedPath))
+        {
+            string packageTemplate = Path.Combine(packageInfo.resolvedPath, "Editor/Templates/ScriptTemplate.xlsx");
+            if (File.Exists(packageTemplate)) return packageTemplate;
+        }
+        return "Assets/Resources/VNovelizerRes/ExcelVNScripts/Templates/ScriptTemplate.xlsx";
     }
 
     private void CreateNewScript()
     {
-        string templatePath = "Assets/Resources/VNovelizerRes/ExcelVNScripts/Templates/ScriptTemplate.xlsx";
+        string templatePath = GetScriptTemplatePath();
         if (!File.Exists(templatePath))
         {
             EditorUtility.DisplayDialog("错误", $"找不到模板文件：{templatePath}\n请创建模板。", "确定");
@@ -262,36 +401,23 @@ public class ScriptManagerWindow : EditorWindow
         if (string.IsNullOrEmpty(path)) return;
 
         string scriptName = Path.GetFileNameWithoutExtension(path);
+        if (!Path.GetFullPath(path).StartsWith(excelFolderPath+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+        {
+            EditorUtility.DisplayDialog("新建剧本","请选择 Excel 源目录或其子目录。","好");
+            return;
+        }
 
         try
         {
+            if (ExcelToCsvConverter.FindUniqueWorkbook(excelFolderPath,scriptName)!=null ||
+                File.Exists(ScriptFiles.Csv(path, VNProjectConfig.Instance.GetCsvOutputPath())))
+                throw new IOException("存在同名剧本，请换一个名称。");
             File.Copy(templatePath, path);
             RefreshList();
 
-            // 【新增】创建时选择是否启用多语言剧本
-            int opt = EditorUtility.DisplayDialogComplex(
-                "剧本创建方式",
-                "请选择本剧本是否使用“剧情本地化”：\n多语言：会准备共享 StringTable 并尝试同步 key（CSV 未生成则仅提示）。\n普通：保持旧工作流。",
-                "多语言",
-                "普通",
-                "取消");
-
-            if (opt == 0) // 多语言
-            {
-                var config = VNProjectConfig.Instance;
-                if (config != null)
-                {
-                    VNLocalizationSyncUtility.EnsureScriptCollection(scriptName, out _, out _);
-                    if (!VNLocalizationSyncUtility.TrySyncKeysFromCsv(scriptName, true, out var error))
-                    {
-                        EditorUtility.DisplayDialog("提示", error ?? "同步 key 未完成（可能是 CSV 未生成）。", "确定");
-                    }
-                }
-                else
-                {
-                    Debug.LogWarning("[ScriptManager] VNProjectConfig 未找到，跳过本地化准备。");
-                }
-            }
+            // 【本地化重构 P1】新建剧本不再准备 StringTable——翻译表模板在
+            // Excel → CSV 转换时由 VNTranslationTemplateGenerator 自动生成，
+            // 聚合由 AssetPostprocessor 全自动完成。
 
             statusLabel.text = $"已创建：{Path.GetFileName(path)}";
             Application.OpenURL(path);
@@ -302,124 +428,41 @@ public class ScriptManagerWindow : EditorWindow
         }
     }
 
-    private void RenameScript(FileInfo file)
+    private void RenameScript(FileInfo file) =>
+        RenamePopup.Show(file.Name, name => ChangeFile(file,name));
+
+    private void DeleteScript(FileInfo file) => ChangeFile(file,null);
+
+    private void ChangeFile(FileInfo file, string name)
     {
-        RenamePopup.Show(file.Name, (newName) =>
-        {
-            if (string.IsNullOrEmpty(newName)) return;
-            if (!newName.EndsWith(".xlsx")) newName += ".xlsx";
-
-            string newPath = Path.Combine(file.DirectoryName, newName);
-            if (File.Exists(newPath))
-            {
-                EditorUtility.DisplayDialog("错误", "文件名已存在！", "确定");
-                return;
-            }
-
-            try
-            {
-                file.MoveTo(newPath);
-                RefreshList();
-            }
-            catch (IOException) { EditorUtility.DisplayDialog("错误", "文件被占用，无法重命名。", "确定"); }
-        });
-    }
-
-    private void DeleteScript(FileInfo file)
-    {
-        if (EditorUtility.DisplayDialog("删除剧本", $"确定要删除 {file.Name} 吗？\n此操作将同时删除对应的 CSV 文件。\n此操作无法撤销！", "删除", "取消"))
-        {
-            string scriptName = Path.GetFileNameWithoutExtension(file.Name);
-
-            // 1. 获取 CSV 文件路径
-            string csvFileName = scriptName + ".csv";
-            var config = VNProjectConfig.Instance;
-
-            // 确保 Config 存在且路径已配置
-            if (config != null && config.CsvOutputFolder != null)
-            {
-                string csvFolderPath = Path.GetFullPath(AssetDatabase.GetAssetPath(config.CsvOutputFolder));
-                string csvPath = Path.Combine(csvFolderPath, csvFileName);
-
-                // 2. 如果 CSV 存在，删除它
-                if (File.Exists(csvPath))
-                {
-                    try
-                    {
-                        File.Delete(csvPath);
-                        File.Delete(csvPath + ".meta"); // 顺便删掉 meta 文件，保持 Unity 干净
-                        Debug.Log($"[ScriptManager] 已同步删除 CSV: {csvFileName}");
-                    }
-                    catch (IOException e)
-                    {
-                        Debug.LogWarning($"[ScriptManager] 无法删除 CSV 文件: {e.Message}");
-                    }
-                }
-            }
-
-            // 2.5 删除同名本地化 Collection（按 ScriptTablePrefix + scriptName）
-            if (!VNLocalizationSyncUtility.DeleteScriptCollection(scriptName, out var deleteCollectionError))
-            {
-                // Collection 不存在时不视为硬错误；其他错误给出提醒
-                if (!string.IsNullOrEmpty(deleteCollectionError) && !deleteCollectionError.Contains("未找到 Collection"))
-                {
-                    Debug.LogWarning($"[ScriptManager] 删除本地化 Collection 失败: {deleteCollectionError}");
-                }
-            }
-
-            // 3. 删除 Excel 文件
-            try
-            {
-                file.Delete();
-                // 尝试删除 meta 文件 (Excel 的 meta)
-                string metaPath = file.FullName + ".meta";
-                if (File.Exists(metaPath)) File.Delete(metaPath);
-            }
-            catch (IOException e)
-            {
-                Debug.LogError($"删除 Excel 失败: {e.Message}");
-            }
-
-            // 4. 刷新 Unity 资源数据库 (让 Unity 知道文件没了)
-            AssetDatabase.Refresh();
-
-            // 5. 刷新列表
-            RefreshList();
-        }
+        try { ScriptFiles.Change(file,name); RefreshList(); }
+        catch (Exception e) { EditorUtility.DisplayDialog("操作未完成", e.Message, "确定"); }
     }
 
     private void ConvertScripts()
     {
-        statusLabel.text = "正在转换...";
-        ExcelToCsvConverter.ConvertAllExcelFiles();
-        // 同步时间戳，避免切回 Unity 时重复触发自动转换
-        AutoExcelConverter.RefreshAllFileTimestamps();
-        statusLabel.text = "转换完成！";
+        bool ok = ExcelToCsvConverter.TryConvertAllExcelFiles();
         RefreshList();
+        ShowNotification(new GUIContent(ok ? "转换完成" : "部分剧本未转换，见失败清单"));
+        statusLabel.text = ok ? "全部转换完成" : "部分转换失败 · 可在对应剧本旁点「核对」";
     }
 
     private void QuickPlay(FileInfo file)
     {
         string scriptName = Path.GetFileNameWithoutExtension(file.Name);
 
-        PlayerPrefs.SetString("Debug_LastScriptName", scriptName);
-        PlayerPrefs.SetString("Debug_LastLineID", "");
-        PlayerPrefs.SetInt("Debug_Mode", 1);
-        PlayerPrefs.Save();
-
-        if (!EditorApplication.isPlaying)
+        // 【修复 2026-09-10】试玩前强制把该剧本 Excel 同步为 CSV。
+        // 自动转换是 2 秒轮询且 Play 模式下挂起——保存 Excel 后立刻点试玩时轮询尚未触发，
+        // 运行时只会读到旧 CSV（表现：剧本已把 happy 改成 shy，运行仍报 happy 不存在）。
+        if (!EditorApplication.isPlaying && !AutoExcelConverter.ForceConvertFile(file.FullName))
         {
-            string scenePath = "Assets/Scenes/VNDebugScene.unity";
-            if (System.IO.File.Exists(scenePath))
-            {
-                UnityEditor.SceneManagement.EditorSceneManager.OpenScene(scenePath);
-                EditorApplication.isPlaying = true;
-            }
-            else
-            {
-                Debug.LogError($"找不到 DebugScene，路径错误：{scenePath}");
-            }
+            statusLabel.text = "转换失败，已取消试玩。请查看控制台。";
+            return;
         }
+
+        if (!ScriptLaunch.TryRun(ScriptFiles.Csv(file.FullName,VNProjectConfig.Instance.GetCsvOutputPath()), "", out string message))
+            statusLabel.text = message;
+        else statusLabel.text = $"从头试玩 · {scriptName}";
     }
 }
 

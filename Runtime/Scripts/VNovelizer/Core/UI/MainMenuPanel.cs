@@ -1,3 +1,4 @@
+using static VNovelizer.Core.Localization.VNLocalizationService;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
@@ -10,7 +11,17 @@ public class MainMenuPanel : BasePanel
 {
     #region 私有变量
     private bool _isStartingGame = false;
-    
+
+    #endregion
+
+    #region Inspector 配置
+
+    [Header("开始游戏设置")]
+    [SerializeField, Tooltip("主界面点击新游戏时加载的默认剧本名称（不含扩展名）")]
+    private string defaultScriptName = "";
+
+    [SerializeField, Tooltip("留空则从剧本开头开始，填写则从指定行 ID 开始")]
+    private string defaultLineID = "";
 
     #endregion
     
@@ -106,7 +117,7 @@ public class MainMenuPanel : BasePanel
         base.OnEnable();
         
         // 确保UIManager已初始化（主菜单场景可能没有初始化UIManager）
-        if (UIManager.GetInstance() != null && UIManager.GetInstance().canvas == null)
+        if (UIManager.GetInstance() != null && !UIManager.GetInstance().IsInitialized)
         {
             UIManager.GetInstance().Init();
         }
@@ -118,7 +129,13 @@ public class MainMenuPanel : BasePanel
     public override void ShowMe()
     {
         gameObject.SetActive(true);
-        
+
+        // 重新显示时复位"开始游戏中"闭锁：MainMenuPanel 是常驻实例（退出演出后
+        // 再次 Show 的是同一个对象），若不复位，上次点击"新游戏"时禁用的按钮
+        // 会永久保持不可交互，玩家回到主菜单后彻底点不动任何按钮。
+        _isStartingGame = false;
+        SetMenuInteractable(true);
+
         // 刷新存档按钮状态
         RefreshSaveButtonState();
     }
@@ -137,46 +154,9 @@ public class MainMenuPanel : BasePanel
     #endregion
     
     #region 按钮事件处理
-    
+
     /// <summary>
-    /// 新游戏按钮点击
-    /// </summary>
-    // private void OnNewGameBtnClick() //你没协程啊？
-    // {
-    //     if (VNManager.GetInstance() == null)
-    //     {
-    //         Debug.LogError("[MainMenuPanel] VNManager 未初始化！");
-    //         return;
-    //     }
-    //     
-    //     // 从配置中读取默认剧本名称和行ID
-    //     string defaultScriptName = "Test101"; // 默认值
-    //     string defaultLineID = ""; // 默认从开头开始
-    //     
-    //     if (VNProjectConfig.Instance != null)
-    //     {
-    //         defaultScriptName = string.IsNullOrEmpty(VNProjectConfig.Instance.DefaultScriptName) 
-    //             ? "Test101" 
-    //             : VNProjectConfig.Instance.DefaultScriptName;
-    //         defaultLineID = VNProjectConfig.Instance.DefaultLineID ?? "";
-    //     }
-    //     else
-    //     {
-    //         Debug.LogWarning("[MainMenuPanel] VNProjectConfig 未找到，使用默认值");
-    //     }
-    //     
-    //     // 隐藏主菜单（VNManager.StartGame() 会自动显示游戏面板）
-    //     UIManager.GetInstance().HidePanel("MainMenuPanel");
-    //     
-    //     // 启动游戏（VNManager.StartGame() 内部会调用 ShowPanel<VNGameplayPanel>）
-    //     VNManager.GetInstance().StartGame(defaultScriptName, defaultLineID);
-    //     
-    //     Debug.Log($"[MainMenuPanel] 开始新游戏: 剧本={defaultScriptName}, 行ID={defaultLineID}");
-    // }
-    
-    
-    /// <summary>
-    /// 游戏按钮点击
+    /// 开始新游戏按钮点击
     /// </summary>
     private void OnNewGameBtnClick()
     {
@@ -189,23 +169,20 @@ public class MainMenuPanel : BasePanel
             return;
         }
 
-        // 从配置中读取默认剧本名称和行ID
-        string defaultScriptName = "Test101";
-        string defaultLineID = "";
-
-        if (VNProjectConfig.Instance != null)
+        // 使用 Inspector 中配置的默认剧本名称和行 ID（未配置时回退内置默认值）
+        bool useProject = string.IsNullOrWhiteSpace(defaultScriptName);
+        string scriptName = useProject ? VNProjectConfig.Instance.DefaultScriptName : defaultScriptName;
+        string lineID = useProject ? VNProjectConfig.Instance.DefaultLineId : defaultLineID;
+        if (string.IsNullOrWhiteSpace(scriptName))
         {
-            defaultScriptName = string.IsNullOrEmpty(VNProjectConfig.Instance.DefaultScriptName)
-                ? "Test101"
-                : VNProjectConfig.Instance.DefaultScriptName;
-            defaultLineID = VNProjectConfig.Instance.DefaultLineID ?? "";
+            UIManager.GetInstance().Show<ConfirmPanel>(panel =>
+                panel.Show("无法开始游戏", "未设置开局剧本。请在项目设置的 VNovelizer 页面选择默认剧本。", null));
+            return;
         }
-        else
-        {
-            Debug.LogWarning("[MainMenuPanel] VNProjectConfig 未找到，使用默认值");
-        }
+        scriptName = scriptName.Trim();
+        lineID = lineID?.Trim() ?? "";
 
-        StartCoroutine(StartNewGameFlow(defaultScriptName, defaultLineID));
+        StartCoroutine(StartNewGameFlow(scriptName, lineID));
     }
     /// <summary>
     /// 协程方法，按照顺序执行事件流，私有方法
@@ -223,17 +200,11 @@ public class MainMenuPanel : BasePanel
         Debug.Log($"[MainMenuPanel] 开始新游戏流程: 剧本={scriptName}, 行ID={lineID}");
 
         // 1. 先显示常驻加载界面
-        UIManager.GetInstance().ShowPanel<LoadingProgressPanel>(
-            "LoadingProgressPanel",
-            VNProjectConfig.Instance.UI_LoadingPath,
-            E_UI_Layer.System,
-            null
-        );
+        UIManager.GetInstance().Show<LoadingProgressPanel>();
 
         // 2. 强制刷新 UI，并至少等一帧，让 loading 真正显示到屏幕上
         Canvas.ForceUpdateCanvases();
         yield return null;
-        yield return new WaitForEndOfFrame();
 
         // 3. 此时再隐藏主菜单自己，但不要用 HidePanel 销毁
         HideMe();
@@ -260,17 +231,15 @@ public class MainMenuPanel : BasePanel
     /// </summary>
     private void OnLoadGameBtnClick()
     {
-        if (!loadGameBtn.interactable)
+        // 【Fix-28】判空：与 SetMenuInteractable 风格对齐，模板覆写缺按钮时不 NRE
+        if (loadGameBtn != null && !loadGameBtn.interactable)
         {
             Debug.LogWarning("[MainMenuPanel] 没有可用的存档");
             return;
         }
         
         // 显示存档加载面板
-        UIManager.GetInstance().ShowPanel<SaveLoadPanel>(
-            "SaveLoadPanel", 
-            VNProjectConfig.Instance.UI_SaveLoadPath, 
-            E_UI_Layer.Middle, 
+        UIManager.GetInstance().Show<SaveLoadPanel>(
             (panel) =>
             {
                 if (panel != null)
@@ -287,14 +256,7 @@ public class MainMenuPanel : BasePanel
     private void OnGalleryBtnClick()
     {
         // 显示画廊面板
-        // 注意：GalleryPanel 的路径可能需要从配置中读取
-        string galleryPath = VNProjectConfig.Instance.UI_GalleryPath; // 临时使用Settings路径
-        UIManager.GetInstance().ShowPanel<GalleryPanel>(
-            "GalleryPanel", 
-            galleryPath, 
-            E_UI_Layer.Middle, 
-            null
-        );
+        UIManager.GetInstance().Show<GalleryPanel>();
     }
     
     /// <summary>
@@ -303,12 +265,7 @@ public class MainMenuPanel : BasePanel
     private void OnSettingsBtnClick()
     {
         // 显示设置面板
-        UIManager.GetInstance().ShowPanel<SettingsPanel>(
-            "SettingsPanel", 
-            VNProjectConfig.Instance.UI_SettingsPath, 
-            E_UI_Layer.Middle, 
-            null
-        );
+        UIManager.GetInstance().Show<SettingsPanel>();
     }
     
     /// <summary>
@@ -317,18 +274,14 @@ public class MainMenuPanel : BasePanel
     private void OnQuitBtnClick()
     {
         // 显示确认对话框
-        string confirmPath = VNProjectConfig.Instance.UI_ConfirmPath;
-        UIManager.GetInstance().ShowPanel<ConfirmPanel>(
-            "ConfirmPanel", 
-            confirmPath, 
-            E_UI_Layer.System, 
+        UIManager.GetInstance().Show<ConfirmPanel>(
             (panel) =>
             {
                 if (panel != null)
                 {
                     panel.Show(
-                        "退出游戏",
-                        "确定要退出游戏吗？",
+                        GetUi("ui.quit.title", "退出游戏"),
+                        GetUi("ui.quit.question", "确定要退出游戏吗？"),
                         () =>
                         {
                             // 确定退出
@@ -359,13 +312,7 @@ public class MainMenuPanel : BasePanel
         if (loadGameBtn == null) return;
         
         // 检查是否存在存档
-        bool hasSave = false;
-        if (SaveManager.GetInstance() != null)
-        {
-            var saveDataList = SaveManager.GetInstance().GetAllSaveData();
-            hasSave = saveDataList != null && saveDataList.Count > 0;
-        }
-        
+        bool hasSave = SaveManager.GetInstance()?.HasReadableSave() == true;
         loadGameBtn.interactable = hasSave;
         
         if (hasSave)

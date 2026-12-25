@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -20,15 +20,10 @@ public class VNGameplayPanel : BasePanel
     public System.Action OnInitialized;
 
     // 模块组件
-    [SerializeField] private Image bgImage_F;
-    [SerializeField] private Image bgImage_B;
-    [SerializeField] private Image charLeftImage;
-    [SerializeField] private Image charMidImage;
-    [SerializeField] private Image charRightImage;
+    // 【剧场层重构】舞台字段已删除：背景/立绘/特效层由剧场层（TheaterManager）渲染
     [SerializeField] private Image speakerBox;
     [SerializeField] private TMP_Text speakerText;
     [SerializeField] private TMP_Text dialogueText;
-    [SerializeField] private Transform effectLayer;
     
     // HeadProfile 组件
     [SerializeField] private Image headImage; // 头像显示的 Image
@@ -42,14 +37,6 @@ public class VNGameplayPanel : BasePanel
     [Header("HeadFrame 配置")]
     [Tooltip("默认头像边框 Sprite（可选，如果为空则使用 VNProjectConfig 中的全局默认值）")]
     [SerializeField] private Sprite defaultHeadFrameSprite;
-    
-    // 【新增】存储每个位置的默认 Transform（用于 setchartrans 命令的恢复）
-    private Dictionary<string, Vector2> defaultCharPositions = new Dictionary<string, Vector2>();
-    private Dictionary<string, float> defaultCharScales = new Dictionary<string, float>();
-    private HashSet<string> modifiedCharTransforms = new HashSet<string>(); // 记录哪些位置的 Transform 被修改过
-    
-    // 【新增】存储每个位置的基准位置（用于 offset 应用，避免累加）
-    private Dictionary<string, Vector2> baseCharPositions = new Dictionary<string, Vector2>();
 
     // 【新增】存储对话文本的默认属性（用于 t_color 和 t_size 命令的恢复）
     private Color? defaultDialogueTextColor = null;
@@ -67,16 +54,27 @@ public class VNGameplayPanel : BasePanel
     [SerializeField] private Button historyButton;
     [SerializeField] private Button hideButton;
     [SerializeField] private Button pauseButton;
+    [Header("Auto 按钮图标")]
+    [Tooltip("自动播放停止时显示的图标（提示用户：点击会开始播放）")]
+    [SerializeField] private Sprite autoPlaySprite;
+    [Tooltip("自动播放进行中显示的图标（提示用户：点击会停止播放）")]
+    [SerializeField] private Sprite autoStopSprite;
     // 状态变量
     private bool isAutoPlaying = false;
     private bool isSkipping = false;
     private bool isTextTyping = false;
     private bool isUIHidden = false;
+    private readonly Dictionary<CanvasGroup, (float alpha, bool blocksRaycasts, bool interactable)> dialogueVisibility =
+        new Dictionary<CanvasGroup, (float alpha, bool blocksRaycasts, bool interactable)>();
     private float textSpeed;
     private float currentBaseSpeed;
     private float autoSpeed;
-    private bool useNewInputSystem = true; // 默认使用新系统
     private float _lastSkipAdvanceUnscaledTime;
+
+    // 【Fix-InputPhase】本帧是否有确认请求待处理：InputAction 回调阶段只置标志，
+    // UI 判定与推进延后到 LateUpdate（IsPointerOverGameObject 在回调阶段查的是上一帧结果）
+    private bool _confirmRequested;
+    private bool _nonPointerConfirm;
 
     //Notification
     [Header("Prompt System")]
@@ -100,16 +98,10 @@ public class VNGameplayPanel : BasePanel
     {
         base.Awake();
 
-        // 获取组件
-        bgImage_F = GetControl<Image>("BG_Front");
-        bgImage_B = GetControl<Image>("BG_Back");
-        charLeftImage = GetControl<Image>("Char_Left");
-        charMidImage = GetControl<Image>("Char_Mid");
-        charRightImage = GetControl<Image>("Char_Right");
+        // 获取组件（舞台字段由剧场层管理：BG_Front/BG_Back/Char_*/EffectLayer 不再由面板解析）
         speakerBox = GetControl<Image>("SpeakerBox");
         speakerText = GetControl<TMP_Text>("SpeakerText");
         dialogueText = GetControl<TMP_Text>("DialougeText");
-        effectLayer = transform.Find("EffectLayer");
         
         // 获取UI根节点（必须在获取 HeadProfile 之前）
         uiRoot = transform.Find("UIRoot");
@@ -146,8 +138,8 @@ public class VNGameplayPanel : BasePanel
             continueIcon = transform.Find("UIRoot/DialogueBox/ContinueIcon")?.GetComponent<Image>();
 
         if (promptContainer == null) promptContainer = transform.Find("PromptLayer");
-        //记得要添加路径
-        promptPrefab = ResourcesManager.GetInstance().Load<GameObject>(VNProjectConfig.Instance.UI_PromptPath + "/PromptItem");
+        // 加载提示项预制体（模板覆写优先，fallback 经资源服务链；键即默认地址）
+        promptPrefab = VNUIPrefabs.Load(VNUIPrefabKeys.PromptItem, VNUIPrefabKeys.PromptItem);
         // 获取功能按钮
         autoButton = GetControl<Button>("Auto");
         skipButton = GetControl<Button>("Skip");
@@ -198,10 +190,10 @@ public class VNGameplayPanel : BasePanel
 
         // 注册事件
         EventCenter.GetInstance().AddEventListener<Dictionary<string, string>>(VNGameEvents.UpdateDialogue, OnUpdateDialogue);
-        EventCenter.GetInstance().AddEventListener<string>(VNGameEvents.ChangeBackground, OnChangeBackground);
-        EventCenter.GetInstance().AddEventListener<Dictionary<string, string>>(VNGameEvents.ShowCharacter, OnShowCharacter);
-        EventCenter.GetInstance().AddEventListener<string>(VNGameEvents.HideCharacter, OnHideCharacter);
+        // 【剧场层重构】舞台事件（ChangeBackground / HideBackground / ShowCharacter / HideCharacter）
+        // 已改由 TheaterManager 独家消费，面板不再监听，避免 UGUI 与剧场双渲染。
         EventCenter.GetInstance().AddEventListener<Dictionary<string, string>>(VNGameEvents.UpdateHeadProfile, OnUpdateHeadProfile);
+        EventCenter.GetInstance().AddEventListener(VNGameEvents.DisplayAllText, CompleteTextTyping);
         EventCenter.GetInstance().AddEventListener("TextSpeedChanged", OnTextSpeedChanged);
         EventCenter.GetInstance().AddEventListener("AutoSpeedChanged", OnAutoSpeedChanged);
 
@@ -216,7 +208,7 @@ public class VNGameplayPanel : BasePanel
     private IEnumerator Start()
     {
         IsInitialized = false;
-        yield return new WaitForEndOfFrame();
+        yield return null;
         Canvas.ForceUpdateCanvases();
         IsInitialized = true;
         OnInitialized?.Invoke();
@@ -235,6 +227,7 @@ public class VNGameplayPanel : BasePanel
         gameObject.SetActive(true);
         // 确保 Input Actions 已启用（即使 OnEnable 没有被调用，或者面板已经存在）
         EnsureInputActionsEnabled();
+        SetDialogueVisible(!VNManager.GetInstance().IsDialogueHidden);
     }
 
     /// <summary>
@@ -281,8 +274,9 @@ public class VNGameplayPanel : BasePanel
                 if (stateManager != null && !stateManager.CanInteractGameplay())
                 {
                     // 在非 Gameplay/AutoPlay 状态下（如 Choice、SaveLoad、History、Pause 等），停止快进
-                    isSkipping = false;
-                    UpdateSkipButtonState();
+                    // 【Fix-22】走 StopSkip 收口：原实现只复位 isSkipping 不恢复 Time.timeScale，
+                    // 打开暂停/存档面板后全游戏保持 10 倍速。
+                    StopSkip();
                     return;
                 }
                 
@@ -290,8 +284,7 @@ public class VNGameplayPanel : BasePanel
                 if (stateManager.CurrentState == GameState.Choice)
                 {
                     // 在 Choice 状态下，停止快进，等待玩家选择
-                    isSkipping = false;
-                    UpdateSkipButtonState();
+                    StopSkip();
                     return;
                 }
 
@@ -304,9 +297,6 @@ public class VNGameplayPanel : BasePanel
                 VNManager.GetInstance().NextLine();
             }
         }
-
-        if (!useNewInputSystem)
-            UpdateInputFallback();
     }
 
     /// <summary>在触发确认时检测指针是否在 UI 上；触屏使用 primaryTouch 的 pointerId，鼠标使用 -1。</summary>
@@ -328,15 +318,12 @@ public class VNGameplayPanel : BasePanel
     // 初始化新版输入系统
     private void InitializeInputSystem()
     {
-        // 1. 实例化生成的 C# 类
-        // 这会自动读取 .inputactions 里的配置
+        // 实例化生成的 C# 类（自动读取 .inputactions 里的配置）
         if (inputActions == null)
         {
             inputActions = new VNInputActions();
         }
 
-        // 标记使用新系统，防止 Update 里跑旧逻辑
-        useNewInputSystem = true;
         VNDebug.LogVerbose("[VNGameplayPanel] Input System Initialized via C# Class");
     }
 
@@ -412,7 +399,13 @@ public class VNGameplayPanel : BasePanel
             VNDebug.LogVerbose("[VNGameplayPanel] Input Actions Disabled");
         }
 
+        // 【Fix-22】隐藏/销毁前恢复时间缩放：面板在快进中被隐藏（打开暂停/读档）时，
+        // Update 的兜底可能未执行，此处防御性恢复，避免全游戏 10 倍速残留。
+        StopSkip();
         HideContinueIcon();
+
+        // 【Fix-InputPhase】清掉未处理的确认请求，防面板重新启用后误触发 NextLine
+        _confirmRequested = _nonPointerConfirm = false;
     }
     #endregion
 
@@ -426,7 +419,34 @@ public class VNGameplayPanel : BasePanel
         if (!GameStateManager.GetInstance().CanInteractGameplay())
             return;
 
-        if (IsPointerOverGameObjectNow())
+        // 【Fix-InputPhase】InputAction 回调处于输入事件处理阶段，此刻 IsPointerOverGameObject()
+        // 只能拿到上一帧的 UI 射线缓存（且会刷 Unity 警告）。此处仅置请求标志，
+        // 真正的 UI 判定与推进（打字完成/下一句）延后到 LateUpdate 统一处理。
+        bool pointer = context.control?.device is UnityEngine.InputSystem.Pointer;
+        if (!pointer && HasFocusedControl()) return;
+        _nonPointerConfirm |= !pointer;
+        _confirmRequested = true;
+    }
+
+    private static bool HasFocusedControl()
+    {
+        var selected = EventSystem.current?.currentSelectedGameObject;
+        var control = selected != null ? selected.GetComponentInParent<Selectable>() : null;
+        return control != null && control.isActiveAndEnabled && control.IsInteractable();
+    }
+
+    private void LateUpdate()
+    {
+        if (!_confirmRequested)
+            return;
+        bool pointerOnly = !_nonPointerConfirm;
+        _confirmRequested = _nonPointerConfirm = false;
+
+        // 请求发出后到本帧 LateUpdate 之间状态可能已变化（如进入 Choice/暂停），重新校验
+        if (!GameStateManager.GetInstance().CanInteractGameplay())
+            return;
+
+        if (pointerOnly ? IsPointerOverGameObjectNow() : HasFocusedControl())
         {
             VNDebug.LogVerbose("[VNGameplayPanel] 点击在UI上，忽略");
             return;
@@ -509,7 +529,7 @@ public class VNGameplayPanel : BasePanel
     // Log事件 - 打开历史记录
     public void OnLog(InputAction.CallbackContext context)
     {
-        var historyPanel = UIManager.GetInstance().GetPanel<HistoryPanel>("HistoryPanel");
+        var historyPanel = UIManager.GetInstance().Get<HistoryPanel>();
         
         // 【重要】如果HistoryPanel已经打开
         if (historyPanel != null && historyPanel.gameObject.activeSelf)
@@ -541,9 +561,7 @@ public class VNGameplayPanel : BasePanel
 
         // 打开历史记录面板
         GameStateManager.GetInstance().SetState(GameState.History);
-        string path = VNProjectConfig.Instance != null ? VNProjectConfig.Instance.UI_HistoryPath : "VNPrefabs/UI/History";
-        if (string.IsNullOrEmpty(path)) path = "VNPrefabs/UI/History";
-        UIManager.GetInstance().ShowPanel<HistoryPanel>("HistoryPanel", path, E_UI_Layer.Top, null);
+        UIManager.GetInstance().Show<HistoryPanel>();
     }
 
     // Save事件 - 打开保存系统
@@ -556,7 +574,7 @@ public class VNGameplayPanel : BasePanel
             return;
         }
 
-        var saveLoadPanel = UIManager.GetInstance().GetPanel<SaveLoadPanel>("SaveLoadPanel");
+        var saveLoadPanel = UIManager.GetInstance().Get<SaveLoadPanel>();
 
         if (saveLoadPanel != null && saveLoadPanel.gameObject.activeSelf)
         {
@@ -568,7 +586,7 @@ public class VNGameplayPanel : BasePanel
         {
             // 打开保存面板
             SaveManager.GetInstance().CaptureCurrentScreen();
-            UIManager.GetInstance().ShowPanel<SaveLoadPanel>("SaveLoadPanel", VNProjectConfig.Instance.UI_SaveLoadPath, E_UI_Layer.Top, (panel) =>
+            UIManager.GetInstance().Show<SaveLoadPanel>((panel) =>
             {
                 panel.SetMode(SaveLoadPanel.Mode.Save);
             });
@@ -593,7 +611,7 @@ public class VNGameplayPanel : BasePanel
             return;
         }
 
-        var pausePanel = UIManager.GetInstance().GetPanel<PausePanel>("PausePanel");
+        var pausePanel = UIManager.GetInstance().Get<PausePanel>();
 
         if (pausePanel != null && pausePanel.gameObject.activeSelf)
         {
@@ -607,9 +625,7 @@ public class VNGameplayPanel : BasePanel
             SaveManager.GetInstance().CaptureCurrentScreen();
             
             // 打开暂停面板
-            string path = VNProjectConfig.Instance != null ? VNProjectConfig.Instance.UI_PausePath : "VNPrefabs/UI/Pause";
-            if (string.IsNullOrEmpty(path)) path = "VNPrefabs/UI/Pause";
-            UIManager.GetInstance().ShowPanel<PausePanel>("PausePanel", path, E_UI_Layer.Top, null);
+            UIManager.GetInstance().Show<PausePanel>();
         }
     }
     
@@ -619,83 +635,6 @@ public class VNGameplayPanel : BasePanel
     private void OnPauseButtonClick()
     {
         OnPause(new InputAction.CallbackContext());
-    }
-    #endregion
-
-    #region 旧版输入系统备选方案 (保留但默认不使用)
-    private void UpdateInputFallback()
-    {
-        if (useNewInputSystem) return;
-
-        // 检测鼠标点击
-        if (Input.GetMouseButtonDown(0)) OnConfirmFallback();
-
-        // 检测键盘输入
-        if (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.Return)) OnConfirmFallback();
-        if (Input.GetKeyDown(KeyCode.A)) OnAutoFallback();
-        if (Input.GetKeyDown(KeyCode.H)) OnHideFallback();
-        if (Input.GetKeyDown(KeyCode.L)) OnLogFallback();
-
-        if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
-            OnSkipFallback();
-        else
-            OnSkipCanceledFallback();
-    }
-
-    private void OnConfirmFallback()
-    {
-        if (!GameStateManager.GetInstance().CanInteractGameplay())
-            return;
-        if (IsPointerOverGameObjectNow())
-            return;
-        if (!isAutoPlaying && !isUIHidden)
-        {
-            if (isTextTyping) CompleteTextTyping();
-            else VNManager.GetInstance().NextLine();
-        }
-    }
-
-    private void OnSkipFallback()
-    {
-        if (!isSkipping)
-        {
-            // 互斥：开启快进前，先关闭自动播放
-            StopAutoPlay();
-            isSkipping = true;
-            UpdateSkipButtonState();
-            Time.timeScale = 10f;
-        }
-    }
-
-    private void OnSkipCanceledFallback()
-    {
-        if (isSkipping)
-        {
-            isSkipping = false;
-            UpdateSkipButtonState();
-            Time.timeScale = 1f;
-        }
-    }
-
-    private void OnAutoFallback()
-    {
-        // 互斥：开启自动播放前，先关闭快进
-        if (!isAutoPlaying)
-        {
-            StopSkip();
-        }
-        isAutoPlaying = !isAutoPlaying;
-        UpdateAutoButtonState();
-    }
-
-    private void OnHideFallback()
-    {
-        ToggleUI();
-    }
-
-    private void OnLogFallback()
-    {
-        UIManager.GetInstance().ShowPanel<HistoryPanel>("HistoryPanel", VNProjectConfig.Instance.UI_HistoryPath, E_UI_Layer.Middle, null);
     }
     #endregion
 
@@ -835,140 +774,6 @@ public class VNGameplayPanel : BasePanel
     }
 
 
-    private void OnChangeBackground(string backgroundPath)
-    {
-        if (bgImage_F == null)
-        {
-            bgImage_F = GetControl<Image>("BackgroundLayer");
-            if (bgImage_F == null) return;
-        }
-
-        if (backgroundPath == "black")
-        {
-            bgImage_F.color = Color.black;
-            bgImage_F.sprite = null;
-        }
-        else
-        {
-            string fullBackgroundPath = backgroundPath;
-
-            if (!fullBackgroundPath.Contains("/"))
-            {
-                string rootPath = VNProjectConfig.Instance.BackgroundResPath;
-                string path = rootPath + "/" + fullBackgroundPath;
-                ResourcesManager.GetInstance().LoadAsync<Sprite>(path, (sprite) =>
-                {
-                    if (sprite != null)
-                    {
-                        bgImage_F.sprite = sprite;
-                        bgImage_F.color = Color.white;
-                    }
-                    else
-                    {
-                        string pathWithBackgrounds = "Backgrounds/" + fullBackgroundPath;
-                        ResourcesManager.GetInstance().LoadAsync<Sprite>(pathWithBackgrounds, (sprite2) =>
-                        {
-                            if (sprite2 != null)
-                            {
-                                bgImage_F.sprite = sprite2;
-                                bgImage_F.color = Color.white;
-                            }
-                        });
-                    }
-                });
-            }
-            else
-            {
-                ResourcesManager.GetInstance().LoadAsync<Sprite>(fullBackgroundPath, (sprite) =>
-                {
-                    if (sprite != null)
-                    {
-                        bgImage_F.sprite = sprite;
-                        bgImage_F.color = Color.white;
-                    }
-                });
-            }
-        }
-    }
-
-    private void OnShowCharacter(Dictionary<string, string> characterInfo)
-    {
-        string position = characterInfo["position"];
-        string characterID = characterInfo["characterID"];
-        string emotion = characterInfo["emotion"];
-
-        Image charImage = GetCharImage(position);
-        if (charImage == null) return;
-
-        CharacterProfile profile = CharacterResManager.GetInstance().GetCharacterProfile(characterID);
-        if (profile != null)
-        {
-            Sprite sprite = profile.GetEmotionSprite(emotion);
-            if (sprite != null)
-            {
-                RectTransform charRect = charImage.rectTransform;
-                
-                // 保存原始锚点设置（SetNativeSize会重置锚点）
-                Vector2 savedAnchorMin = charRect.anchorMin;
-                Vector2 savedAnchorMax = charRect.anchorMax;
-                
-                // 设置sprite并恢复原始尺寸（避免拉伸）
-                charImage.sprite = sprite;
-                charImage.color = Color.white;
-                charImage.gameObject.SetActive(true);
-                
-                // 使用SetNativeSize()恢复原始尺寸，保证不会产生拉伸
-                charImage.SetNativeSize();
-                
-                // 恢复锚点设置（SetNativeSize会将anchorMax设为anchorMin，需要恢复）
-                charRect.anchorMin = savedAnchorMin;
-                charRect.anchorMax = savedAnchorMax;
-                
-                // 位置代码转换：VNManager 内部使用 "Left"/"Mid"/"Right"，但 API 使用 "L"/"M"/"R"
-                string posCode = position;
-                if (position == "Left") posCode = "L";
-                else if (position == "Mid") posCode = "M";
-                else if (position == "Right") posCode = "R";
-                
-                // 【关键修复】保存基准位置（第一次显示时）
-                // SetNativeSize()并恢复锚点后，此时的anchoredPosition是基准位置
-                // 如果该位置还没有保存基准位置，则保存它
-                if (!baseCharPositions.ContainsKey(posCode))
-                {
-                    baseCharPositions[posCode] = charRect.anchoredPosition;
-                    VNDebug.LogVerbose($"[VNGameplayPanel] 保存位置 {position}({posCode}) 的基准位置: {baseCharPositions[posCode]}");
-                }
-                
-                // 基于保存的基准位置应用offset，而不是基于当前位置（避免累加）
-                Vector2 basePosition = baseCharPositions[posCode];
-                charRect.anchoredPosition = basePosition + profile.offset;
-                
-                // 应用profile中的scale（使用localScale，不影响布局系统）
-                float profileScale = profile.scale > 0 ? profile.scale : 1.0f; // 防止非正值
-                Vector3 scale = Vector3.one * profileScale;
-                
-                // 应用保存的翻转状态（如果存在）
-                float savedScaleX = VNManager.GetInstance().GetCharacterScaleX(posCode);
-                if (savedScaleX != 1f) // 如果不是默认值，应用翻转
-                {
-                    scale.x = savedScaleX * profileScale; // 翻转时也要应用profile的scale
-                }
-                charRect.localScale = scale;
-                
-                VNDebug.LogVerbose($"[VNGameplayPanel] 应用位置 {position}({posCode}) - Scale: {profileScale}, Offset: {profile.offset}, Flip: {savedScaleX}, BasePos: {basePosition}, FinalPos: {charRect.anchoredPosition}");
-            }
-        }
-    }
-
-    private void OnHideCharacter(string position)
-    {
-        Image charImage = GetCharImage(position);
-        if (charImage != null)
-        {
-            charImage.gameObject.SetActive(false);
-        }
-    }
-    
     /// <summary>
     /// 更新 HeadProfile 显示
     /// </summary>
@@ -997,23 +802,24 @@ public class VNGameplayPanel : BasePanel
             headProfileTransform.gameObject.SetActive(true);
         }
         
-        // 解析 HeadProfile 格式：CharacterID_Emotion（与立绘格式相同）
-        string[] parts = headProfileValue.Trim().Split('_');
-        if (parts.Length < 2)
+        // 解析 HeadProfile 格式：CharacterID#分组#表情（与立绘格式相同）
+        string[] parts = headProfileValue.Trim().Split('#');
+        if (parts.Length != 3)
         {
-            Debug.LogWarning($"[VNGameplayPanel] HeadProfile 格式错误: {headProfileValue}，应为 CharacterID_Emotion");
+            Debug.LogWarning($"[VNGameplayPanel] HeadProfile 格式错误: {headProfileValue}，应为 CharacterID#分组#表情（如 Amy#uniform#Smile）");
             if (headProfileTransform != null) headProfileTransform.gameObject.SetActive(false);
             return;
         }
-        
+
         string characterID = parts[0].Trim();
-        string emotion = parts[1].Trim();
-        
+        string group = parts[1].Trim();
+        string emotion = parts[2].Trim();
+
         // 从 CharacterResManager 获取头像和边框
         CharacterProfile profile = CharacterResManager.GetInstance().TryGetCharacterProfile(characterID);
         if (profile != null)
         {
-            Sprite headSprite = profile.GetHeadSprite(emotion);
+            Sprite headSprite = profile.GetHeadSprite(group, emotion);
             if (headSprite != null && headImage != null)
             {
                 headImage.sprite = headSprite;
@@ -1021,7 +827,7 @@ public class VNGameplayPanel : BasePanel
             }
             else
             {
-                Debug.LogWarning($"[VNGameplayPanel] 角色 {characterID} 没有找到情绪 {emotion} 的头像");
+                Debug.LogWarning($"[VNGameplayPanel] 角色 {characterID} 没有找到分组 {group} 情绪 {emotion} 的头像");
                 if (headProfileTransform != null) headProfileTransform.gameObject.SetActive(false);
                 return;
             }
@@ -1102,6 +908,7 @@ public class VNGameplayPanel : BasePanel
     // 立即完成打字
     private void CompleteTextTyping()
     {
+        if (!isTextTyping && !_typewriterTween.isAlive) return;
         if (_typewriterTween.isAlive)
         {
             _typewriterTween.Complete(); // 这会触发上面的 OnTypewriterComplete
@@ -1173,7 +980,7 @@ public class VNGameplayPanel : BasePanel
         }
 
         SaveManager.GetInstance().CaptureCurrentScreen();
-        UIManager.GetInstance().ShowPanel<SaveLoadPanel>("SaveLoadPanel", VNProjectConfig.Instance.UI_SaveLoadPath, E_UI_Layer.Top, (panel)=>
+        UIManager.GetInstance().Show<SaveLoadPanel>((panel)=>
         {
             panel.SetMode(SaveLoadPanel.Mode.Save);
         });
@@ -1188,7 +995,7 @@ public class VNGameplayPanel : BasePanel
             return;
         }
 
-        UIManager.GetInstance().ShowPanel<SaveLoadPanel>("SaveLoadPanel", VNProjectConfig.Instance.UI_SaveLoadPath, E_UI_Layer.Top, (panel) =>
+        UIManager.GetInstance().Show<SaveLoadPanel>((panel) =>
         {
             panel.SetMode(SaveLoadPanel.Mode.Load);
         });
@@ -1203,7 +1010,7 @@ public class VNGameplayPanel : BasePanel
             return;
         }
 
-        var historyPanel = UIManager.GetInstance().GetPanel<HistoryPanel>("HistoryPanel");
+        var historyPanel = UIManager.GetInstance().Get<HistoryPanel>();
 
         if (historyPanel != null && historyPanel.gameObject.activeSelf)
         {
@@ -1215,7 +1022,7 @@ public class VNGameplayPanel : BasePanel
         {
             // 打开前先设置状态
             GameStateManager.GetInstance().SetState(GameState.History);
-            UIManager.GetInstance().ShowPanel<HistoryPanel>("HistoryPanel", VNProjectConfig.Instance.UI_HistoryPath, E_UI_Layer.Top, null);
+            UIManager.GetInstance().Show<HistoryPanel>();
         }
     }
 
@@ -1227,6 +1034,21 @@ public class VNGameplayPanel : BasePanel
     // 更新按钮状态
     private void UpdateAutoButtonState()
     {
+        // 优先用 Sprite 切换：播放中显示"停止"图标、停止中显示"播放"图标（点击反馈更直观）
+        if (autoButton != null && (autoPlaySprite != null || autoStopSprite != null))
+        {
+            Image img = autoButton.GetComponent<Image>();
+            if (img == null) img = autoButton.GetComponentInChildren<Image>();
+
+            if (img != null)
+            {
+                Sprite target = isAutoPlaying ? autoStopSprite : autoPlaySprite;
+                if (target != null) img.sprite = target;
+            }
+            return;
+        }
+
+        // 兼容：未配置 Sprite 时回退到文本方式（旧 prefab）
         TMP_Text buttonText = autoButton.GetComponentInChildren<TMP_Text>();
         if (buttonText != null)
         {
@@ -1236,6 +1058,8 @@ public class VNGameplayPanel : BasePanel
 
     private void UpdateSkipButtonState()
     {
+        // 【Fix-27】判空：与 UpdateAutoButtonState 对齐，模板覆写缺 Skip 按钮时不 NRE
+        if (skipButton == null) return;
         TMP_Text buttonText = skipButton.GetComponentInChildren<TMP_Text>();
         if (buttonText != null)
         {
@@ -1249,14 +1073,25 @@ public class VNGameplayPanel : BasePanel
     /// </summary>
     private void StopSkip()
     {
-        if (!isSkipping) return;
+        bool wasSkipping = isSkipping;
         isSkipping = false;
         UpdateSkipButtonState();
-        Time.timeScale = 1f;
-        // 同步 VNManager 内部状态
-        if (VNManager.GetInstance().IsSkipping())
+
+        if (wasSkipping)
         {
-            VNManager.GetInstance().ToggleSkip();
+            Time.timeScale = 1f;
+            // 同步 VNManager 内部状态
+            if (VNManager.GetInstance().IsSkipping())
+            {
+                VNManager.GetInstance().ToggleSkip();
+            }
+        }
+        else if (Mathf.Approximately(Time.timeScale, 10f))
+        {
+            // 【Fix-22】防御分支：面板层 isSkipping 已被外部路径复位、但 TimeScale 仍是快进值
+            // （如 Update 中状态打断后原实现只复位 bool）——只有恰为快进值 10 才恢复，
+            // 不干扰其他合法的 timeScale 用法。
+            Time.timeScale = 1f;
         }
     }
 
@@ -1309,13 +1144,23 @@ public class VNGameplayPanel : BasePanel
         OnInitialized = null;
         // 移除事件监听
         EventCenter.GetInstance().RemoveEventListener<Dictionary<string, string>>(VNGameEvents.UpdateDialogue, OnUpdateDialogue);
-        EventCenter.GetInstance().RemoveEventListener<string>(VNGameEvents.ChangeBackground, OnChangeBackground);
-        EventCenter.GetInstance().RemoveEventListener<Dictionary<string, string>>(VNGameEvents.ShowCharacter, OnShowCharacter);
-        EventCenter.GetInstance().RemoveEventListener<string>(VNGameEvents.HideCharacter, OnHideCharacter);
+        // 【剧场层重构】舞台事件已由 TheaterManager 常驻消费，面板不再注销（未注册）
         EventCenter.GetInstance().RemoveEventListener<Dictionary<string, string>>(VNGameEvents.UpdateHeadProfile, OnUpdateHeadProfile);
+        EventCenter.GetInstance().RemoveEventListener(VNGameEvents.DisplayAllText, CompleteTextTyping);
         EventCenter.GetInstance().RemoveEventListener("TextSpeedChanged", OnTextSpeedChanged);
         EventCenter.GetInstance().RemoveEventListener("AutoSpeedChanged", OnAutoSpeedChanged);
 
+        // 释放输入资源：VNInputActions 持有原生（非托管）内存，
+        // 面板销毁后不 Dispose 会在反复进出演出时累积泄漏。
+        if (inputActions != null)
+        {
+            inputActions.Dispose();
+            inputActions = null;
+        }
+
+        // 打字机/图标动画句柄一并终止，避免动画回调持有已销毁组件
+        if (_typewriterTween.isAlive) _typewriterTween.Stop();
+        if (_iconSequence.isAlive) _iconSequence.Stop();
 
         // 恢复正常TimeScale
         Time.timeScale = 1f;
@@ -1357,7 +1202,12 @@ public class VNGameplayPanel : BasePanel
     }
 
 
-    public void ShowPrompt(string text, float duration)
+    /// <summary>
+    /// 显示屏幕提示（浮入浮出）。
+    /// R13：<paramref name="inEase"/> 指定时同时作用于淡入与位移（覆盖现状 OutQuad/OutBack 分工）；
+    /// <paramref name="outEase"/> 指定时同时作用于淡出与移出；两者为 null 时保持现状曲线。
+    /// </summary>
+    public void ShowPrompt(string text, float duration, Ease? inEase = null, Ease? outEase = null)
     {
         if (promptPrefab == null || promptContainer == null) return;
 
@@ -1380,81 +1230,23 @@ public class VNGameplayPanel : BasePanel
         float width = rect.sizeDelta.x;
         rect.anchoredPosition = new Vector2(-width, rect.anchoredPosition.y);
 
+        // R13：缺省沿用现状（透明度 OutQuad + 位移 OutBack 回弹）；显式指定则统一用该曲线
+        Ease inAlphaEase = inEase ?? Ease.OutQuad;
+        Ease inMoveEase = inEase ?? Ease.OutBack;
+        Ease outEaseResolved = outEase ?? Ease.InQuad;
+
         // 3. 进场动画 (移入 + 淡入)
         AnimationCompat.CreateSequence()
-            .Group(AnimationCompat.Alpha(cg, 1, 0.5f, Ease.OutQuad))
-            .Group(AnimationCompat.AnchoredPositionX(rect, 0, 0.5f, Ease.OutBack)) // 带点回弹
+            .Group(AnimationCompat.Alpha(cg, 1, 0.5f, inAlphaEase))
+            .Group(AnimationCompat.AnchoredPositionX(rect, 0, 0.5f, inMoveEase)) // 带点回弹
             .ChainDelay(duration) // 停留时间
-            .Chain(AnimationCompat.Alpha(cg, 0, 0.5f, Ease.InQuad)) // 淡出
-            .Group(AnimationCompat.AnchoredPositionX(rect, -width, 0.5f, Ease.InQuad)) // 移出
+            .Chain(AnimationCompat.Alpha(cg, 0, 0.5f, outEaseResolved)) // 淡出
+            .Group(AnimationCompat.AnchoredPositionX(rect, -width, 0.5f, outEaseResolved)) // 移出
             .OnComplete(() => Destroy(go)); // 销毁
     }
     #endregion
 
     #region 可供外部调用的API
-    public RectTransform GetCharRect(string posCode)
-    {
-        if (string.IsNullOrEmpty(posCode)) return null;
-
-        switch (posCode.ToUpper())
-        {
-            case "L":
-            case "LEFT":
-                return charLeftImage != null ? charLeftImage.rectTransform : null;
-
-            case "M":
-            case "MID":
-            case "MIDDLE":
-                return charMidImage != null ? charMidImage.rectTransform : null;
-
-            case "R":
-            case "RIGHT":
-                return charRightImage != null ? charRightImage.rectTransform : null;
-
-            default:
-                Debug.LogWarning($"[VNGameplayPanel] 未知的位置代码: {posCode}");
-                return null;
-        }
-    }
-
-    public Image GetCharImage(string position)
-    {
-        switch (position)
-        {
-            case "Left":
-            case "L":
-                return charLeftImage;
-            case "Mid":
-            case "M":
-                return charMidImage;
-            case "Right":
-            case "R":
-                return charRightImage;
-            default:
-                Debug.LogError($"Invalid character position: {position}");
-                return null;
-        }
-    }
-
-    public Image GetBG_F()
-    {
-        if (bgImage_F != null)
-        {
-            return bgImage_F;
-        }
-        return null;
-    }
-
-    public Image GetBG_B()
-    {
-        if (bgImage_B != null)
-        { 
-            return bgImage_B;
-        }
-        return null;
-        
-    }
-
     public TMP_Text GetDialogueText()
     {
         if (dialogueText != null)
@@ -1482,8 +1274,6 @@ public class VNGameplayPanel : BasePanel
         return null;
     }
 
-    public Transform GetEffectLayer() => effectLayer;
-    
     /// <summary>
     /// 检查打字机效果是否正在进行
     /// </summary>
@@ -1492,68 +1282,93 @@ public class VNGameplayPanel : BasePanel
         return isTextTyping;
     }
 
+    /// <summary>
+    /// 【addDlg 命令用】在对话框文本末尾追加一段文字。
+    /// <paramref name="direct"/> = true 瞬间全显（跟随本行 showDialogue(direct)）；
+    /// false = 逐字打字（跟随 showDialogue(typewriter)）：
+    /// 已显示的字符保持不动，从当前可见字符数继续打字到新长度——
+    /// 无论追加时机是"原文本打字中"还是"原文本已打完"，视觉与阻塞语义都正确。
+    /// </summary>
+    public void AppendDialogueText(string appended, bool direct)
+    {
+        if (dialogueText == null || string.IsNullOrEmpty(appended)) return;
+
+        int originalLen = dialogueText.text.Length;
+        dialogueText.text += appended;
+
+        if (direct)
+        {
+            if (_typewriterTween.isAlive) _typewriterTween.Stop();
+            dialogueText.maxVisibleCharacters = 99999;
+            // 原打字机仍在运行：手动收尾（复位 isTextTyping + 广播 TypingFinished），
+            // 否则 VNManager.isTextDisplaying 会永久卡 true。
+            if (isTextTyping) OnTypewriterComplete();
+            return;
+        }
+
+        // typewriter：停止旧 tween，从「当前可见字符数」继续打字到新长度
+        if (_typewriterTween.isAlive) _typewriterTween.Stop();
+        isTextTyping = true;
+        HideContinueIcon();
+
+        int startVisible = Mathf.Min(dialogueText.maxVisibleCharacters, originalLen);
+        int newLen = dialogueText.text.Length;
+        float duration = (newLen - startVisible) * textSpeed;
+
+        if (duration <= 0f)
+        {
+            dialogueText.maxVisibleCharacters = 99999;
+            OnTypewriterComplete();
+            return;
+        }
+
+        _typewriterTween = AnimationCompat.CustomFloat((float)startVisible, (float)newLen, duration, onValueChange: (val) =>
+        {
+            dialogueText.maxVisibleCharacters = Mathf.FloorToInt(val);
+        })
+        .OnComplete(OnTypewriterComplete);
+    }
+
     /// <summary>立即完成当前台词的打字机效果。</summary>
     public void CompleteDialogueTyping() => CompleteTextTyping();
-    
-    /// <summary>
-    /// 保存指定位置的默认 Transform（在第一次修改时调用）
-    /// </summary>
-    public void SaveDefaultCharTransform(string posCode)
+
+    public void PrepareForTextActor()
     {
-        RectTransform rect = GetCharRect(posCode);
-        if (rect != null)
-        {
-            string normalizedPos = NormalizePositionCode(posCode);
-            if (!defaultCharPositions.ContainsKey(normalizedPos))
-            {
-                defaultCharPositions[normalizedPos] = rect.anchoredPosition;
-                defaultCharScales[normalizedPos] = rect.localScale.y; // 使用 y 值作为缩放（通常 x 和 y 相同）
-                VNDebug.LogVerbose($"[VNGameplayPanel] 保存位置 {posCode}({normalizedPos}) 的默认 Transform: 位置={rect.anchoredPosition}, 缩放={rect.localScale.y}");
-            }
-            // 标记该位置已被修改
-            modifiedCharTransforms.Add(normalizedPos);
-        }
+        if (_typewriterTween.isAlive) _typewriterTween.Stop();
+        isTextTyping = false;
+        HideContinueIcon();
     }
-    
-    /// <summary>
-    /// 恢复所有被修改的角色 Transform 到默认值
-    /// </summary>
-    public void RestoreDefaultCharTransforms()
+
+    public void SetDialogueVisible(bool visible)
     {
-        if (modifiedCharTransforms.Count == 0) return;
-        
-        foreach (string posCode in modifiedCharTransforms)
+        if (visible)
         {
-            RectTransform rect = GetCharRect(posCode);
-            if (rect != null && defaultCharPositions.ContainsKey(posCode) && defaultCharScales.ContainsKey(posCode))
+            foreach (var pair in dialogueVisibility)
             {
-                rect.anchoredPosition = defaultCharPositions[posCode];
-                
-                // 恢复缩放时，保持原有的翻转状态（scale.x 的符号）
-                Vector3 currentScale = rect.localScale;
-                float defaultScale = defaultCharScales[posCode];
-                float scaleX = Mathf.Sign(currentScale.x) * Mathf.Abs(defaultScale);
-                rect.localScale = new Vector3(scaleX, defaultScale, 1f);
-                
-                VNDebug.LogVerbose($"[VNGameplayPanel] 恢复位置 {posCode} 的默认 Transform: 位置={defaultCharPositions[posCode]}, 缩放={defaultScale}");
+                if (pair.Key == null) continue;
+                pair.Key.alpha = pair.Value.alpha;
+                pair.Key.blocksRaycasts = pair.Value.blocksRaycasts;
+                pair.Key.interactable = pair.Value.interactable;
             }
+            dialogueVisibility.Clear();
+            return;
         }
-        
-        // 清空修改记录，准备下一行的处理
-        modifiedCharTransforms.Clear();
+
+        HideDialogueGroup(GetDialogueBoxRect());
+        HideDialogueGroup(speakerBox != null ? speakerBox.transform : null);
+        HideDialogueGroup(headProfileTransform);
     }
-    
-    /// <summary>
-    /// 标准化位置代码（L/M/R）
-    /// </summary>
-    private string NormalizePositionCode(string posCode)
+
+    private void HideDialogueGroup(Transform target)
     {
-        if (string.IsNullOrEmpty(posCode)) return posCode;
-        string upper = posCode.ToUpper();
-        if (upper == "LEFT" || upper == "L") return "L";
-        if (upper == "MID" || upper == "MIDDLE" || upper == "M") return "M";
-        if (upper == "RIGHT" || upper == "R") return "R";
-        return posCode; // 未知格式，原样返回
+        if (target == null) return;
+        var group = target.GetComponent<CanvasGroup>();
+        if (group == null) group = target.gameObject.AddComponent<CanvasGroup>();
+        if (!dialogueVisibility.ContainsKey(group))
+            dialogueVisibility.Add(group, (group.alpha, group.blocksRaycasts, group.interactable));
+        group.alpha = 0f;
+        group.blocksRaycasts = false;
+        group.interactable = false;
     }
 
     /// <summary>

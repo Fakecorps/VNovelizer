@@ -1,3 +1,4 @@
+using static VNovelizer.Core.Localization.VNLocalizationService;
 using System;
 using UnityEngine;
 using UnityEngine.UI;
@@ -12,7 +13,8 @@ public class ConfirmPanel : BasePanel
 
     private UnityAction onConfirmCallback;
     private UnityAction onCancelCallback;
-    private UnityAction onOkCallback;
+    private Image preview;
+    private Vector4 originalMargin;
     protected override void Awake()
     {
         base.Awake();
@@ -20,8 +22,11 @@ public class ConfirmPanel : BasePanel
         yesBtn = GetControl<Button>("Yes");
         noBtn = GetControl<Button>("No");
 
-        yesBtn.onClick.AddListener(OnYesClick);
-        noBtn.onClick.AddListener(OnNoClick);
+        // 【Fix-28】判空保护：模板覆写缺控件时不再 Awake 阶段 NRE
+        if (yesBtn != null) yesBtn.onClick.AddListener(OnYesClick);
+        else Debug.LogError("[ConfirmPanel] 找不到 Yes 按钮！");
+        if (noBtn != null) noBtn.onClick.AddListener(OnNoClick);
+        else Debug.LogError("[ConfirmPanel] 找不到 No 按钮！");
     }
 
     /// <summary>
@@ -34,23 +39,58 @@ public class ConfirmPanel : BasePanel
     public void Show(string title, string message, UnityAction onConfirm, UnityAction onCancel = null)
     {
 
-        messageText.text = message;
+        if (preview != null) preview.gameObject.SetActive(false);
+        if (messageText != null)
+        {
+            if (preview != null) messageText.margin = originalMargin;
+            messageText.richText = false;
+            messageText.enableAutoSizing = true;
+            messageText.fontSizeMin = 20;
+            messageText.text = string.IsNullOrWhiteSpace(title) ? message : title + "\n" + message;
+        }
+        bool choice = onConfirm != null || onCancel != null;
+        if (noBtn != null) noBtn.gameObject.SetActive(choice);
+        SetLabel(yesBtn, choice ? GetUi("ui.confirm.yes", "是") : GetUi("ui.confirm.ok", "确定"));
+        SetLabel(noBtn, GetUi("ui.confirm.no", "否"));
         onConfirmCallback = onConfirm;
         onCancelCallback = onCancel;
 
         ShowMe();
     }
 
-    private void OnYesClick()
+    private static void SetLabel(Button button, string text)
     {
-        onConfirmCallback?.Invoke();
-        ClosePanel();
+        var label = button != null ? button.GetComponentInChildren<TMP_Text>(true) : null;
+        if (label != null) label.text = text;
     }
 
-    private void OnNoClick()
+    internal void ShowPreview(Sprite sprite)
     {
-        onCancelCallback?.Invoke();
+        if (messageText == null || sprite == null || messageText.rectTransform.rect.width < 600f) return;
+        if (preview == null)
+        {
+            originalMargin = messageText.margin;
+            preview = new GameObject("SavePreview", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            preview.rectTransform.SetParent(messageText.transform, false);
+            preview.rectTransform.anchorMin = preview.rectTransform.anchorMax = new Vector2(0, .5f);
+            preview.rectTransform.pivot = new Vector2(0, .5f);
+            preview.rectTransform.sizeDelta = new Vector2(220, 124);
+            preview.preserveAspect = true;
+            preview.raycastTarget = false;
+        }
+        messageText.margin = originalMargin + new Vector4(240, 0, 0, 0);
+        preview.sprite = sprite;
+        preview.gameObject.SetActive(true);
+    }
+
+    private void OnYesClick() => Finish(onConfirmCallback);
+    private void OnNoClick() => Finish(onCancelCallback);
+
+    private void Finish(UnityAction action)
+    {
+        onConfirmCallback = onCancelCallback = null;
         ClosePanel();
+        action?.Invoke();
     }
 
     private void ClosePanel()

@@ -11,6 +11,11 @@ using UnityEngine.Events;
 public class MonoController : MonoBehaviour
 {
     private event UnityAction updateEvent;
+    public event UnityAction Suspending;
+    private void OnApplicationPause(bool paused) { if (paused) Suspending?.Invoke(); }
+    private void OnApplicationFocus(bool focused) { if (!focused) Suspending?.Invoke(); }
+    private void OnApplicationQuit() => Suspending?.Invoke();
+    private void OnDisable() => Suspending?.Invoke();
 
     void Start()
     {

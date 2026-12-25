@@ -2,6 +2,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using VNovelizer.Core.Commands;
+using VNovelizer.Core.Compat;
 using VNovelizer.Core.Diagnostics;
 using VNovelizer.Core.Localization;
 using System;
@@ -16,7 +17,7 @@ namespace VNovelizer.Core.API
 
         private static VNGameplayPanel GetPanel()
         {
-            var panel = UIManager.GetInstance().GetPanel<VNGameplayPanel>("VNGameplayPanel");
+            var panel = UIManager.GetInstance().Get<VNGameplayPanel>();
             if (panel == null)
             {
                 // 尝试直接在场景里找 (应对 UIManager 字典更新延迟)
@@ -36,45 +37,40 @@ namespace VNovelizer.Core.API
         public static bool HasGameplayPanel() => GetPanel() != null;
 
         /// <summary>
-        /// 获取前背景图 (用于正常显示)
+        /// 获取前背景图（【剧场层重构】已废弃——背景由 TheaterManager 渲染，请改用 TheaterManager.GetActor 获取 IActor）
         /// </summary>
-        public static Image GetBG_F()
-        {
-            var panel = GetPanel();
-            return panel != null ? panel.GetBG_F() : null;
-        }
+        [Obsolete("背景已迁移至剧场层，请改用 TheaterManager.GetActor 获取 IActor")]
+        public static Image GetBG_F() => null;
 
         /// <summary>
-        /// 获取后背景图 (用于淡入淡出过渡)
+        /// 获取后背景图（【剧场层重构】已废弃——同 GetBG_F，请改用 TheaterManager.GetActor 获取 IActor）
         /// </summary>
-        public static Image GetBG_B()
-        {
-            var panel = GetPanel();
-            return panel != null ? panel.GetBG_B() : null;
-        }
+        [Obsolete("背景已迁移至剧场层，请改用 TheaterManager.GetActor 获取 IActor")]
+        public static Image GetBG_B() => null;
 
         /// <summary>
-        /// 获取指定位置的角色 RectTransform
+        /// 获取指定位置的角色 RectTransform（【剧场层重构】已废弃——立绘由 TheaterManager 渲染，请改用 TheaterManager.GetActor 获取 IActor）
         /// </summary>
-        /// <param name="posCode">L, M, R</param>
-        public static RectTransform GetCharRect(string posCode)
-        {
-            var panel = GetPanel();
-            return panel != null ? panel.GetCharRect(posCode) : null;
-        }
+        [Obsolete("立绘已迁移至剧场层，请改用 TheaterManager.GetActor 获取 IActor")]
+        public static RectTransform GetCharRect(string posCode) => null;
 
         /// <summary>
-        /// 获取指定位置的角色 Image
+        /// 获取指定位置的角色 Image（【剧场层重构】已废弃——同 GetCharRect）
         /// </summary>
-        /// <param name="posCode">L, M, R</param>
-        public static Image GetCharImage(string posCode)
+        [Obsolete("立绘已迁移至剧场层，请改用 TheaterManager.GetActor 获取 IActor")]
+        public static Image GetCharImage(string posCode) => null;
+
+        /// <summary>
+        /// 特效层（引擎自建 VN_EffectCanvas，Overlay sortingOrder=5：剧场之上、对话框之下）。
+        /// 【UI架构v2】不再依赖用户 prefab 内的 EffectLayer——特效是演出基础设施，不是 UI 皮肤。
+        /// </summary>
+        public static Transform GetEffectLayer()
         {
-            var panel = GetPanel();
-            return panel != null ? panel.GetCharImage(posCode) : null;
+            return UIManager.GetInstance().GetEffectLayerRoot();
         }
 
         public static float GetCharScaleX(string posCode) => VNManager.GetInstance().GetCharacterScaleX(posCode);//获取角色朝向
-        public static void SetCharScaleX(string posCode, float scaleX) => VNManager.GetInstance().SetCharacterScaleX(posCode, scaleX);//设置角色朝向
+        public static void SetCharScaleX(string posCode, float scaleX) => VNManager.GetInstance().SetCharacterScaleX(posCode, scaleX);//设置角色朝向//设置角色朝向
         public static TMP_Text GetDialogueText()
         {
             var panel = GetPanel();
@@ -130,12 +126,6 @@ namespace VNovelizer.Core.API
 
             return panel != null ? panel.GetSpeakerText() : null;
         }
-        public static Transform GetEffectLayer()
-        {
-            var panel = GetPanel();
-            return panel != null ? panel.GetEffectLayer() : null;
-        }
-
         /// <summary>对话框区域 RectTransform（如震屏等）。</summary>
         public static RectTransform GetDialogueBoxRect()
         {
@@ -225,7 +215,7 @@ namespace VNovelizer.Core.API
         /// <param name="value">标志值</param>
         public static void SetBoolFlag(string flagName, bool value)
         {
-            GlobalDataManager.GetInstance().SetBoolFlag(flagName, value);
+            FlagService.GetInstance().SetBool(flagName, value);
         }
         
         /// <summary>
@@ -235,7 +225,7 @@ namespace VNovelizer.Core.API
         /// <returns>标志值，如果不存在则返回false</returns>
         public static bool GetBoolFlag(string flagName)
         {
-            return GlobalDataManager.GetInstance().GetBoolFlag(flagName);
+            return FlagService.GetInstance().GetBool(flagName);
         }
         
         /// <summary>
@@ -245,7 +235,7 @@ namespace VNovelizer.Core.API
         /// <param name="value">标志值</param>
         public static void SetIntFlag(string flagName, int value)
         {
-            GlobalDataManager.GetInstance().SetIntFlag(flagName, value);
+            FlagService.GetInstance().SetInt(flagName, value);
         }
         
         /// <summary>
@@ -255,7 +245,7 @@ namespace VNovelizer.Core.API
         /// <returns>标志值，如果不存在则返回0</returns>
         public static int GetIntFlag(string flagName)
         {
-            return GlobalDataManager.GetInstance().GetIntFlag(flagName);
+            return FlagService.GetInstance().GetInt(flagName);
         }
         
         /// <summary>
@@ -265,7 +255,7 @@ namespace VNovelizer.Core.API
         /// <param name="value">标志值</param>
         public static void SetStringFlag(string flagName, string value)
         {
-            GlobalDataManager.GetInstance().SetStringFlag(flagName, value);
+            FlagService.GetInstance().SetString(flagName, value);
         }
         
         /// <summary>
@@ -275,7 +265,7 @@ namespace VNovelizer.Core.API
         /// <returns>标志值，如果不存在则返回空字符串</returns>
         public static string GetStringFlag(string flagName)
         {
-            return GlobalDataManager.GetInstance().GetStringFlag(flagName);
+            return FlagService.GetInstance().GetString(flagName);
         }
         
         #endregion
@@ -302,35 +292,28 @@ namespace VNovelizer.Core.API
 
         public static void PlayVideo(string videoName, System.Action onComplete)
         {
-            Transform parent = UIManager.GetInstance().GetLayerFather(E_UI_Layer.System);
-            if (parent == null)
-            {
-                VNDebug.LogVerbose("[VNAPI] 找不到系统层父物体");
-                onComplete?.Invoke();
-                return;
-            }
-
-            // 2. 加载预制体
-            var config = VNProjectConfig.Instance;
-            if (config == null || string.IsNullOrEmpty(config.VideoObjPath))
-            {
-                VNDebug.LogVerboseWarning("[VNAPI] VNProjectConfig 无效或未配置 VideoObjPath");
-                onComplete?.Invoke();
-                return;
-            }
-
-            string path = config.VideoObjPath;
-            GameObject prefab = ResourcesManager.GetInstance().Load<GameObject>(path);
+            // 1. 加载预制体（模板覆写优先，fallback 经资源服务链；键即默认地址）
+            GameObject prefab = VNUIPrefabs.Load(VNUIPrefabKeys.VideoObj, VNUIPrefabKeys.VideoObj);
 
             if (prefab == null)
             {
-                Debug.LogError($"[VNAPI] 找不到视频播放器预制体: {path}");
+                Debug.LogError($"[VNAPI] 找不到视频播放器预制体: {VNUIPrefabKeys.VideoObj}");
                 onComplete?.Invoke();
                 return;
             }
 
-            // 3. 实例化并播放
-            GameObject go = UnityEngine.Object.Instantiate(prefab, parent);
+            // 2. 实例化为场景根对象，并保证全屏 Canvas 契约
+            //    （【UI架构v2】视频以独立全屏 Canvas 呈现，sortingOrder=45 压过全部面板、低于常驻加载条；
+            //     VideoModel 播完自毁 GO 时连带销毁 Canvas，无容器泄漏）
+            GameObject go = UnityEngine.Object.Instantiate(prefab);
+            go.name = "VideoPlayer_Fullscreen";
+
+            var canvas = go.GetComponent<Canvas>();
+            if (canvas == null) canvas = go.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 45;
+
+            if (go.GetComponent<CanvasScaler>() == null) go.AddComponent<CanvasScaler>();
 
             // 确保全屏铺满
             RectTransform rect = go.GetComponent<RectTransform>();
@@ -338,14 +321,41 @@ namespace VNovelizer.Core.API
             rect.offsetMax = Vector2.zero;
             rect.localScale = Vector3.one;
 
-            // 启动
+            // 启动（登记活动实例，供 StopVideo 中断跳过）
             var player = go.GetComponent<VideoModel>();
-            player.Play(videoName, onComplete);
+            _activeVideo = player;
+            // 【Fix-32】自然播完也清空静态引用：VideoModel 播完自毁 GO 时不会回调本层，
+            // 若不清理，_activeVideo 长期指向已销毁对象（静态引用泄漏）。
+            player.Play(videoName, () =>
+            {
+                if (_activeVideo == player) _activeVideo = null;
+                onComplete?.Invoke();
+            });
         }
-        public static void ShowPrompt(string text, float duration)
+
+        /// <summary>当前正在播放的 VideoModel 实例（播放完自毁时由 Stop 逻辑清空引用）</summary>
+        private static VideoModel _activeVideo;
+
+        /// <summary>
+        /// 停止当前正在播放的视频（玩家点击跳过等场景）。
+        /// 不触发视频播完后的回调（外部中断不视为自然播完）。
+        /// </summary>
+        public static void StopVideo()
+        {
+            if (_activeVideo != null)
+            {
+                _activeVideo.Stop();
+                _activeVideo = null;
+            }
+        }
+        /// <summary>
+        /// 显示屏幕提示（浮入浮出）。<paramref name="inEase"/>/<paramref name="outEase"/>
+        /// 为 null 时由面板沿用现状曲线（浮入 OutQuad/OutBack、浮出 InQuad）。
+        /// </summary>
+        public static void ShowPrompt(string text, float duration, Ease? inEase = null, Ease? outEase = null)
         {
             var panel = GetPanel();
-            if (panel != null) panel.ShowPrompt(text, duration);
+            if (panel != null) panel.ShowPrompt(text, duration, inEase, outEase);
         }
         #region Game Flow Control
 
@@ -354,6 +364,35 @@ namespace VNovelizer.Core.API
 
         /// <summary>当前剧本行索引（0-based）；无有效剧本时为 -1。</summary>
         public static int GetCurrentLineIndex() => VNManager.GetInstance().CurrentLineIndex;
+
+        /// <summary>
+        /// 当前正在处理行的**解析后**上下文，供系统命令的隐式绑定读取
+        /// （空参命令引用本行数据列，如 <c>showDialogue()</c> 取 Text 列、<c>showbg()</c> 取 Background 列）。
+        ///
+        /// <para>
+        /// "解析后"意味着继承规则已应用：背景的"空单元格 = 沿用上一有效值"、
+        /// 语音的"空 = 按行 ID 自动生成路径"等，读到的即最终取值。
+        /// </para>
+        ///
+        /// <para>
+        /// Execute 与 Simulate（快进预演）两条路径都会填充本上下文，
+        /// 用 <c>IsSimulating</c> 区分——预演中只应更新状态，不要播放动画/音频。
+        /// </para>
+        ///
+        /// <para>
+        /// 未在演出中（未加载剧本 / 已回主菜单）时返回 null，调用方须判空。
+        /// </para>
+        /// </summary>
+        public static Commands.Meta.VNLineContext GetCurrentLineContext()
+            => VNManager.GetInstance().CurrentLineContext;
+
+        /// <summary>
+        /// 取当前行某个数据列的解析后取值（隐式绑定的便捷入口）。
+        /// 列名大小写不敏感（如 "Text" / "Background" / "BGM" / "CharLeft"）。
+        /// 无上下文或列名未知时返回 null。
+        /// </summary>
+        public static string GetCurrentLineColumn(string columnName)
+            => VNManager.GetInstance().CurrentLineContext?.GetColumn(columnName);
 
         /// <summary>当前行的行 ID（Excel 中的 ID 列）；无效索引时返回 false。</summary>
         public static bool TryGetCurrentLineId(out string lineId)
@@ -371,11 +410,28 @@ namespace VNovelizer.Core.API
             return true;
         }
 
+        /// <summary>
+        /// 启动游戏（R10：普通/增强行整行重播与常规启动入口——与 VNManager.StartGame 同签名语义）。
+        /// </summary>
+        public static void StartGame(string scriptName, string lineId = "")
+            => VNManager.GetInstance().StartGame(scriptName, lineId);
+
         /// <summary>推进到下一句（与玩家点击下一句类似）。</summary>
         public static void NextLine() => VNManager.GetInstance().NextLine();
 
         /// <summary>无动画推进到下一句。</summary>
         public static void NextLineWithoutAnimation() => VNManager.GetInstance().NextLineWithoutAnimation();
+
+        /// <summary>
+        /// R10 从指定行内命令节点重播：之前的命令 Simulate 重建状态，
+        /// 从该节点开始 Execute 动画（行命令编辑器双击节点/token 调用）。
+        /// </summary>
+        /// <param name="scriptName">剧本文件名（不含扩展名）</param>
+        /// <param name="lineId">目标行 ID</param>
+        /// <param name="position">Command 列文本内的源偏移（编辑器节点的 SourcePosition）</param>
+        /// <param name="isConfirm">true = 出口段（@Confirm）节点，false = 进入段节点</param>
+        public static void ReplayFromCommand(string scriptName, string lineId, int position, bool isConfirm)
+            => VNManager.GetInstance().StartGameFromCommand(scriptName, lineId, position, isConfirm);
 
         /// <summary>当前游戏状态（面板打开、自动播放等）。</summary>
         public static GameState GetGameState() => GameStateManager.GetInstance().CurrentState;
@@ -430,6 +486,10 @@ namespace VNovelizer.Core.API
         /// <summary>使用完整 entry key 读取当前剧本表中的条目（见本地化文档）。</summary>
         public static bool TryGetLocalizedByFullKey(string fullKey, out string localized) =>
             VNLocalizationService.TryGetByFullKey(GetCurrentScriptName(), fullKey, out localized);
+
+        /// <summary>【本地化重构 P1】读取 UI 文本（key 如 ui.mainmenu.start），缺失返回 fallback。</summary>
+        public static string GetUiText(string key, string fallback) =>
+            VNLocalizationService.GetUi(key, fallback);
 
         #endregion
         #region Coroutine Control (协程控制)

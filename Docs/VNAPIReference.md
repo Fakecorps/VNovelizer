@@ -1,121 +1,106 @@
-# VNAPI 参考
+# 在 Unity 项目中调用 VNovelizer
 
-`VNAPI` 是运行时对外暴露的静态入口，便于自定义脚本、演出插件或外部系统在**不直接依赖内部 UI 类型**的情况下，安全地读取/修改常用状态。
+[回到首页](../README.md) · [示例剧本](ScriptGuide.md) · [本地化](VNLocalizationGuide.md) · [接口源码](../Runtime/Scripts/VNovelizer/Core/Utils/API.cs)
 
-- **命名空间**：`VNovelizer.Core.API`
-- **用法**：`using VNovelizer.Core.API;`，然后调用 `VNAPI.xxx(...)`。
+运行时入口为 `VNovelizer.Core.API.VNAPI`。使用自定义程序集定义时，在调用方的程序集引用中加入 `VNovelizer.Runtime`。以下例子使用已转换并登记的 `Station.csv`。
 
-## 使用前提与空引用
+## 从自己的按钮启动剧情
 
-多数接口依赖 **`VNGameplayPanel` 已存在**（通常在 `VNGamePlay` 场景或由框架创建的画布上）。若面板尚未加载，相关方法会返回 `null` 或静默不执行。
+新建 `StationControls.cs`，将组件挂到场景对象上。把开始按钮的 `On Click` 绑定到 `StartStory`。如果这个场景由按钮决定何时进入剧情，请关闭场景里 `VNRuntimeInitializer` 的自动开始。
 
-建议需要判空时使用：
+```csharp
+using UnityEngine;
+using VNovelizer.Core.API;
 
-- `VNAPI.TryGetGameplayPanel(out var panel)`
-- `VNAPI.HasGameplayPanel()`
+public sealed class StationControls : MonoBehaviour
+{
+    public void StartStory()
+    {
+        VNAPI.StartGame("Station", "S02");
+    }
 
----
+    public void AdvanceDialogue()
+    {
+        if (!VNAPI.HasGameplayPanel() || !VNAPI.CanInteractGameplay())
+            return;
 
-## 1. 界面与组件引用
+        if (VNAPI.IsDialogueTyping())
+            VNAPI.CompleteDialogueTyping();
+        else
+            VNAPI.NextLine();
+    }
 
-| API | 说明 |
-|-----|------|
-| `TryGetGameplayPanel(out VNGameplayPanel panel)` | 尝试获取主游戏面板。 |
-| `HasGameplayPanel()` | 是否存在可用主面板。 |
-| `GetBG_F()` / `GetBG_B()` | 前/后背景 `Image`。 |
-| `GetCharRect(posCode)` | 立绘槽位 `RectTransform`。`posCode` 支持 `L/M/R`、`LEFT/MID/RIGHT` 等（与面板内一致）。 |
-| `GetCharImage(posCode)` | 立绘槽位 `Image`（`L/M/R` 或 `Left/Mid/Right` 等）。 |
-| `GetCharScaleX` / `SetCharScaleX` | 角色朝向（缩放 X），委托 `VNManager`。 |
-| `GetDialogueText()` | 对话正文 `TMP_Text`。 |
-| `GetSpeakerBox()` / `SetSpeakerBox(Sprite)` | 说话人框 `Image` / 设置 Sprite。 |
-| `SetSpeaker(string)` | 按角色配置更新说话人显示。 |
-| `GetSpeakerText()` | 说话人名字 `TMP_Text`。 |
-| `GetEffectLayer()` | 特效挂载父节点 `Transform`。 |
-| `GetDialogueBoxRect()` | 对话框区域 `RectTransform`（震屏等）。 |
-| `SetDialogueTextColor` / `SetDialogueTextSize` | 修改对话正文样式（会先记录默认值）。 |
-| `RestoreDefaultDialogueTextProperties()` | 恢复正文默认颜色与字号。 |
-| `IsDialogueTyping()` | 是否正在打字机播放。 |
-| `CompleteDialogueTyping()` | 立即结束当前打字机动画。 |
+    public void PrintPosition()
+    {
+        if (VNAPI.TryGetCurrentLineId(out var id))
+            Debug.Log($"{VNAPI.GetCurrentScriptName()} / {id}");
+    }
+}
+```
 
----
+`StartGame` 接收不带扩展名的剧本名，第二个参数是行 ID。只传 `"Station"` 会从剧本开头开始。加载资源和创建面板需要时间，因此不要在调用后立即假定对话框已存在。
 
-## 2. 文本速度与自动播放
+`AdvanceDialogue` 适合绑定到自己的对话推进按钮。框架已有空格和回车输入，同一个按键只绑定一套推进逻辑。`PrintPosition` 可用于核对分支位置，例子里的 `S02` 是工作簿 ID，和第几行数据没有固定对应关系。
 
-| API | 说明 |
-|-----|------|
-| `GetTextSpeed()` / `SetTextSpeed(float)` | 打字速度（秒/字，越小越快）。 |
-| `GetAutoSpeed()` / `SetAutoSpeed(float)` | 自动播放句间等待（秒）。 |
+## 在运行中读取状态
 
-数据来自 `GlobalDataManager` 的全局存档数据。
+以下方法均通过 `VNAPI` 调用。
 
----
+| 需要的数据 | 接口与返回值 |
+| --- | --- |
+| 当前剧本与记录 | `GetCurrentScriptName()`、`TryGetCurrentLineId(out var id)`。当前索引无效时后者返回 `false` |
+| 行索引 | `GetCurrentLineIndex()` 从 0 开始。需要持久定位时优先保存剧本名和行 ID |
+| 演出上下文 | `GetCurrentLineContext()`、`GetCurrentLineColumn("Text")`。未进入有效行或列名未知时，列值可能为 `null` |
+| 游戏状态 | `GetGameState()` 获取状态，`CanInteractGameplay()` 判断能否操作剧情 |
+| 面板 | `HasGameplayPanel()`、`TryGetGameplayPanel(out var panel)`。面板存在和允许交互要分别判断 |
+| 推进 | `NextLine()` 正常推进，`NextLineWithoutAnimation()` 用于无动画推进 |
 
-## 3. 游戏标志（Flag）
+## 变量、速度与翻译
 
-| API | 说明 |
-|-----|------|
-| `SetBoolFlag` / `GetBoolFlag` | 布尔标志。 |
-| `SetIntFlag` / `GetIntFlag` | 整型标志。 |
-| `SetStringFlag` / `GetStringFlag` | 字符串标志。 |
+先在 Flag 编辑器定义变量及作用域。`Save` 变量随存档快照还原，`Global` 变量跨存档保留。下面的方法可放在自己的游戏逻辑中。
 
-未定义时的默认返回值与 `GlobalDataManager` 行为一致（如 `GetBoolFlag` 为 `false`）。
+```csharp
+using VNovelizer.Core.API;
 
----
+public static class StationState
+{
+    public static void CollectTicket()
+    {
+        VNAPI.SetIntFlag("Tickets", VNAPI.GetIntFlag("Tickets") + 1);
+        VNAPI.SetBoolFlag("Knocked", true);
+    }
 
-## 4. 特效与演出
+    public static string TicketLabel()
+    {
+        return VNAPI.GetUiText("ui.station.ticket", "获得车票");
+    }
+}
+```
 
-| API | 说明 |
-|-----|------|
-| `RegisterEffect(string)` / `UnregisterEffect(string)` | 向 `VNManager` 登记/注销特效名（与存档、流程一致）。 |
-| `GetActiveEffectNames()` | 当前已登记特效名列表（**副本**）。 |
-| `ClearAllEffects()` | 销毁特效层下所有子物体，并**同步注销**上述登记，避免状态残留。 |
-| `ExecuteCommand(string)` | 执行一条指令字符串（与剧本中指令语法一致）。 |
-| `UpdateBGData(string)` | 仅更新当前背景内部数据，不刷新 UI。 |
-| `ShowPrompt(string text, float duration)` | 主界面提示条。 |
-| `PlayVideo(string videoName, Action onComplete)` | 在系统层实例化视频预制并播放；需配置 `VNProjectConfig.VideoObjPath`。 |
+| 操作 | 接口 |
+| --- | --- |
+| 读写布尔、整数、字符串 | `GetBoolFlag` / `SetBoolFlag`、`GetIntFlag` / `SetIntFlag`、`GetStringFlag` / `SetStringFlag` |
+| 读写打字速度 | `GetTextSpeed()`、`SetTextSpeed(0.05f)`，单位为秒每字 |
+| 读写自动播放间隔 | `GetAutoSpeed()`、`SetAutoSpeed(2f)`，单位为秒 |
+| 判断是否启用翻译 | `IsLocalizationEnabled()` |
+| 按当前剧本的行 ID 读取 | `TryGetLocalizedText("S02", out var text)`、`TryGetLocalizedSpeaker("S02", out var speaker)` |
+| 按完整键读取 | `TryGetLocalizedByFullKey("Station.S02.text", out var value)` |
+| 获取带备用值的 UI 文案 | `GetUiText("ui.station.ticket", "获得车票")` |
 
----
+## 访问界面和演出
 
-## 5. 流程与游戏状态
+组件引用可能随面板关闭、重新加载而变化。再次使用前检查引用，尤其是切换场景或重新开始剧情之后。
 
-| API | 说明 |
-|-----|------|
-| `GetCurrentScriptName()` | 当前剧本文件名。 |
-| `GetCurrentLineIndex()` | 当前行索引（0-based），无效时为 `-1`。 |
-| `TryGetCurrentLineId(out string lineId)` | 当前行的行 ID（Excel ID 列）。 |
-| `NextLine()` | 推进到下一句（含动画逻辑）。 |
-| `NextLineWithoutAnimation()` | 无动画推进。 |
-| `GetGameState()` | 当前 `GameState`（如 `Gameplay`、`AutoPlay`、`Choice` 等）。 |
-| `CanInteractGameplay()` | 是否允许主流程交互（如点击下一句）。 |
+| 用途 | 常用方法 |
+| --- | --- |
+| 背景和立绘 | `GetBG_F()`、`GetBG_B()`、`GetCharImage("M")`、`GetCharRect("M")` |
+| 角色朝向 | `GetCharScaleX("M")`、`SetCharScaleX("M", -1f)` |
+| 对话和说话人 | `GetDialogueText()`、`GetSpeakerText()`、`GetSpeakerBox()`、`GetDialogueBoxRect()`、`SetSpeaker`、`SetSpeakerBox` |
+| 文字外观 | `SetDialogueTextColor`、`SetDialogueTextSize`、`RestoreDefaultDialogueTextProperties()` |
+| 简短提示 | `ShowPrompt("获得车票", 2f)` |
+| 执行单条命令 | `ExecuteCommand("shake(dialogue,0.2,4)")`。需要控制多个命令的时序时，优先写进剧本 |
+| 特效 | `GetEffectLayer()` 获取挂点，`RegisterEffect` 和 `UnregisterEffect` 管理特效名，`GetActiveEffectNames()` 返回列表副本 |
+| 视频 | `PlayVideo(videoName, onComplete)`、`StopVideo()` |
+| 协程 | 用 `StartCoroutine(routine)` 返回的句柄调用 `StopCoroutine(handle)` |
 
----
-
-## 6. 本地化（可选）
-
-需满足：`VNProjectConfig.EnableLocalization` 为 true，且工程定义了 `VN_LOCALIZATION` 并正确配置 Unity Localization。详见 **`VNLocalizationGuide.md`**。
-
-| API | 说明 |
-|-----|------|
-| `IsLocalizationEnabled()` | 项目是否开启剧情本地化。 |
-| `TryGetLocalizedText(lineId, out text)` | 当前剧本下键 `text.{lineId}`。 |
-| `TryGetLocalizedSpeaker(lineId, out speaker)` | 当前剧本下键 `speaker.{lineId}`。 |
-| `TryGetLocalizedByFullKey(fullKey, out text)` | 使用完整 entry key（如 Choice 等场景）。 |
-
-上述三个 `TryGet*` 均基于 **`GetCurrentScriptName()`** 选择 String Table；若当前无剧本名或表缺失，返回 `false`。
-
----
-
-## 7. 协程
-
-| API | 说明 |
-|-----|------|
-| `StartCoroutine`（多重重载） | 委托 `MonoManager` 启动协程。 |
-| `StopCoroutine` | 停止指定协程。 |
-| `StopAllCoroutines()` | 停止全部协程（**慎用**，会影响 BGM、自动播放等）。 |
-
----
-
-## 版本说明
-
-- `ClearAllEffects` 会先清空 `VNManager` 内登记的特效名再销毁子物体，与读档/保存中的 `ActiveEffects` 保持一致。
-- 调试向日志（如找不到系统层、配置缺失）使用 `VNDebug`，仅在 Editor / Development Build 中输出；严重错误（如预制体缺失）仍使用 `Debug.LogError`。
+`ClearAllEffects()` 会清理整个特效层和登记记录。`StopAllCoroutines()` 的影响范围也超出单个按钮或脚本。只想停掉自己的效果时，请保留对应的对象或协程句柄。

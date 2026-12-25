@@ -2,12 +2,12 @@
   "name": "com.fakecorps.vnovelizer",
   "version": "0.1.4",
   "displayName": "VNovelizer - Visual Novel Framework",
-  "description": "A lightweight, Excel-driven Visual Novel framework for Unity. Features command-based direction, UI panels, save/load, gallery, and per-script localization via Unity Localization (one StringTableCollection per script). Requires TextMeshPro, Input System, and Unity Localization.",
+  "description": "Excel-driven visual novel framework for Unity. Write branching stories, edit dialogue and stage directions with text or nodes, and localize story and interface text with Unity Localization.",
   "unity": "2022.3",
   "unityRelease": "0f1",
   "documentationUrl": "https://my.feishu.cn/wiki/space/7589983850810346443",
   "changelogUrl": "https://github.com/Fakecorps/VNovelizer/releases",
-  "licensesUrl": "https://github.com/Fakecorps/VNovelizer/blob/main/LICENSE",
+  "licensesUrl": "https://github.com/Fakecorps/VNovelizer/blob/main/LICENSE.md",
   "keywords": [
     "visual novel",
     "avg",
@@ -30,8 +30,11 @@
     "url": "https://github.com/Fakecorps/VNovelizer.git"
   },
   "dependencies": {
+    "com.unity.addressables": "1.21.19",
     "com.unity.textmeshpro": "3.0.6",
     "com.unity.inputsystem": "1.7.0",
-    "com.unity.localization": "1.5.2"
+    "com.unity.localization": "1.5.2",
+    "com.unity.serialization": "3.1.1",
+    "com.unity.collections": "2.1.4"
   }
 }

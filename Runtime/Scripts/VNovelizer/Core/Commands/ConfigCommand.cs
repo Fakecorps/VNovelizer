@@ -1,14 +1,19 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using VNovelizer.Core.Commands.Meta;
 
 namespace VNovelizer.Core.Commands
 {
     /// <summary>
     /// 配置命令
     /// </summary>
+    [VNCommandMeta(VNCommandCategory.System,
+        "运行时修改游戏配置项（key:value 冒号格式）")]
     public class ConfigCommand : VNCommand
     {
+        [VNParam(0, "setting", VNParamType.String,
+            Description = "配置项:值。可用项 voice:true|false、textspeed:秒/字、autospeed:秒/字，如 voice:false")]
         public override string CommandName { get { return "config"; } }
         
         public override bool Execute(string args)
@@ -65,5 +70,11 @@ namespace VNovelizer.Core.Commands
             Debug.LogError("Config命令参数格式错误，应为key:value");
             return false;
         }
+
+        /// <summary>
+        /// 【Fix】此前未覆写 Simulate：快进（读档/跳行）经过的行中 config 丢失（voice/textspeed/autospeed）。
+        /// 配置均为持久数据更新（GlobalData），无 UI 事件触发，预演与执行行为一致。
+        /// </summary>
+        public override void Simulate(string args) => Execute(args);
     }
 }

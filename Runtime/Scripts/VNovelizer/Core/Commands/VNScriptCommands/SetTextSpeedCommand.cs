@@ -3,11 +3,16 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine.UI;
 using VNovelizer.Core.API;
+using VNovelizer.Core.Commands.Meta;
 
 namespace VNovelizer.Core.Commands
 {
+    [VNCommandMeta(VNCommandCategory.System,
+        "设置打字机速度（秒/字，越小越快；持久保存到全局设置）")]
     public class SetTextSpeedCommand : VNCommand
     {
+        [VNParam(0, "speed", VNParamType.Float, Min = 0.001f, Max = 1f, Default = "0.05",
+            Description = "秒/字（0.001-1，越小越快）")]
         public override string CommandName { get { return "settextspeed"; } }
 
         public override bool Execute(string args)
@@ -36,6 +41,18 @@ namespace VNovelizer.Core.Commands
             {
                 Debug.LogError($"[TextSpeed] 参数格式错误: {args}。请输入数字。");
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// 【Fix】此前未覆写 Simulate：快进（读档/跳行）经过的行中 settextspeed 丢失，读档后打字速度错误。
+        /// 预演只更新持久数据（GlobalData），不触发 UI 事件——预演阶段面板可能未就绪。
+        /// </summary>
+        public override void Simulate(string args)
+        {
+            if (float.TryParse(args?.Trim(), out float speed))
+            {
+                GlobalDataManager.GetInstance().UpdateTextSpeed(speed);
             }
         }
     }

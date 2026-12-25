@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
@@ -9,6 +10,47 @@ using System.IO;
 public class GlobalDataManager : BaseManager<GlobalDataManager>
 {
     private GlobalData globalData;
+    private HashSet<string> readLines = new HashSet<string>(StringComparer.Ordinal);
+    private HashSet<string> legacyLines = new HashSet<string>(StringComparer.Ordinal);
+    private bool pendingWrite;
+    private float flushAt, flushDeadline;
+    private MonoController writeController;
+
+    private void QueueWrite()
+    {
+        float now = Time.realtimeSinceStartup;
+        if (!pendingWrite)
+        {
+            pendingWrite = true;
+            flushDeadline = now + 2f;
+        }
+        flushAt = Mathf.Min(now + .35f, flushDeadline);
+        if (!Application.isPlaying || writeController != null) return;
+        var mono = MonoManager.GetInstance();
+        mono.AddUpdateListener(CheckWrite);
+        writeController = mono.controller;
+        writeController.Suspending += FlushPending;
+    }
+
+    private void CheckWrite()
+    {
+        if (pendingWrite && Time.realtimeSinceStartup >= flushAt) FlushPending();
+    }
+
+    public void FlushPending()
+    {
+        if (pendingWrite) SaveGlobalData();
+    }
+
+    private void ClearWriteSchedule()
+    {
+        pendingWrite = false;
+        if (writeController == null) return;
+        writeController.RemoveUpdateListener(CheckWrite);
+        writeController.Suspending -= FlushPending;
+        writeController = null;
+    }
+
     private const string GLOBAL_DATA_PATH = "global_data.json";
     private bool isInitialized = false;
     
@@ -31,6 +73,8 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     /// </summary>
     public void ReloadAndApplySettings()
     {
+        FlushPending();
+        if (pendingWrite) return;
         LoadGlobalData();
         ApplyDisplaySettings();
         ApplyAudioSettings();
@@ -114,8 +158,19 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
         string path = Application.persistentDataPath + "/" + GLOBAL_DATA_PATH;
         if (File.Exists(path))
         {
-            string json = File.ReadAllText(path);
-            globalData = LitJson.JsonMapper.ToObject<GlobalData>(json);
+            // 【Fix-37】global_data.json 损坏/被占用时绝不能让异常沿 Init() 上抛导致游戏无法启动：
+            // 备份坏文件并重建默认值（与 SaveManager.ReadSaveData 的容错保持一致）。
+            try
+            {
+                string json = File.ReadAllText(path);
+                globalData = LitJson.JsonMapper.ToObject<GlobalData>(json) ?? new GlobalData();
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[GlobalDataManager] 全局数据损坏，备份并重建默认值: {e.Message}");
+                try { File.Move(path, path + ".corrupted_" + DateTime.Now.Ticks); } catch { }
+                globalData = new GlobalData();
+            }
         }
         else
         {
@@ -137,6 +192,11 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
         }
         
         // 确保新添加的字典已初始化（兼容旧版本数据）
+        globalData.ReadLineIDs ??= new List<string>();
+        globalData.ReadScriptLines ??= new List<string>();
+        legacyLines = new HashSet<string>(globalData.ReadLineIDs, StringComparer.Ordinal);
+        readLines = new HashSet<string>(globalData.ReadScriptLines, StringComparer.Ordinal);
+
         if (globalData.IntFlags == null)
         {
             globalData.IntFlags = new Dictionary<string, int>();
@@ -144,6 +204,10 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
         if (globalData.StringFlags == null)
         {
             globalData.StringFlags = new Dictionary<string, string>();
+        }
+        if (globalData.FloatFlags == null)
+        {
+            globalData.FloatFlags = new Dictionary<string, float>();
         }
         
         // 确保新添加的列表已初始化（兼容旧版本数据）
@@ -162,9 +226,22 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     /// </summary>
     private void SaveGlobalData()
     {
+        // 【Fix-36】原子写入：先写临时文件再替换，避免写一半崩溃损坏全局数据（损坏即启动崩溃，见 LoadGlobalData）。
         string path = Application.persistentDataPath + "/" + GLOBAL_DATA_PATH;
-        string json = LitJson.JsonMapper.ToJson(globalData);
-        File.WriteAllText(path, json);
+        try
+        {
+            string json = LitJson.JsonMapper.ToJson(globalData);
+            string tmpPath = path + ".tmp";
+            File.WriteAllText(tmpPath, json);
+            if (File.Exists(path)) File.Replace(tmpPath, path, path + ".bak");
+            else File.Move(tmpPath, path);
+            ClearWriteSchedule();
+        }
+        catch (System.Exception e)
+        {
+            if (pendingWrite) flushAt = flushDeadline = Time.realtimeSinceStartup + 2f;
+            Debug.LogError($"[GlobalDataManager] 全局数据写入失败: {e.Message}");
+        }
     }
     
     /// <summary>
@@ -262,11 +339,29 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     public void AddReadLineID(string lineID)
     {
         EnsureInitialized();
-        if (!globalData.ReadLineIDs.Contains(lineID))
-        {
-            globalData.ReadLineIDs.Add(lineID);
-            SaveGlobalData();
-        }
+        if (string.IsNullOrEmpty(lineID) || !legacyLines.Add(lineID)) return;
+        globalData.ReadLineIDs.Add(lineID);
+        QueueWrite();
+    }
+
+    private static string ReadKey(string script, string line) => script.Length + ":" + script + line;
+
+    public void AddReadLineID(string script, string lineID)
+    {
+        if (string.IsNullOrEmpty(script)) { AddReadLineID(lineID); return; }
+        if (string.IsNullOrEmpty(lineID)) return;
+        EnsureInitialized();
+        var key = ReadKey(script, lineID);
+        if (!readLines.Add(key)) return;
+        globalData.ReadScriptLines.Add(key);
+        QueueWrite();
+    }
+
+    public bool IsLineRead(string script, string lineID)
+    {
+        if (string.IsNullOrEmpty(script)) return IsLineRead(lineID);
+        EnsureInitialized();
+        return !string.IsNullOrEmpty(lineID) && readLines.Contains(ReadKey(script, lineID));
     }
     
     /// <summary>
@@ -277,7 +372,7 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     public bool IsLineRead(string lineID)
     {
         EnsureInitialized();
-        return globalData.ReadLineIDs.Contains(lineID);
+        return legacyLines.Contains(lineID);
     }
     
     /// <summary>
@@ -301,7 +396,7 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
         VoiceManager.GetInstance().ChangeVoiceVolume(voiceVolume);
         MusicManager.GetInstance().ChangeSFXVolume(sfxVolume);
         
-        SaveGlobalData();
+        QueueWrite();
     }
     
     /// <summary>
@@ -312,7 +407,7 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     {
         EnsureInitialized();
         globalData.TextSpeed = textSpeed;
-        SaveGlobalData();
+        QueueWrite();
         // 触发无参事件（VNGameplayPanel 注册的是无参回调，带参版会因 EventInfo 类型不匹配而失效）
         EventCenter.GetInstance().EventTrigger("TextSpeedChanged");
     }
@@ -325,7 +420,7 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     {
         EnsureInitialized();
         globalData.AutoSpeed = autoSpeed;
-        SaveGlobalData();
+        QueueWrite();
         // 触发无参事件，通知 VNGameplayPanel 读取最新的 AutoSpeed
         EventCenter.GetInstance().EventTrigger("AutoSpeedChanged");
     }
@@ -339,6 +434,20 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
         EnsureInitialized();
         globalData.IsFullScreen = isFullScreen;
         Screen.fullScreen = isFullScreen;
+        SaveGlobalData();
+    }
+
+    /// <summary>
+    /// 【UI 本地化开箱即送】持久化用户选择的语言（locale 代码）。
+    /// 实际切换由 SettingsPanel 调用 LocalizationSettings.SelectedLocale 完成，
+    /// 这里只负责记住选择（下次启动恢复）。
+    /// </summary>
+    public void UpdateLanguage(string languageCode)
+    {
+        EnsureInitialized();
+        if (globalData == null)
+            return;
+        globalData.LanguageCode = languageCode ?? "";
         SaveGlobalData();
     }
     
@@ -484,5 +593,28 @@ public class GlobalDataManager : BaseManager<GlobalDataManager>
     {
         EnsureInitialized();
         return globalData != null ? globalData.GetStringFlag(flagName) : "";
+    }
+
+    /// <summary>
+    /// 设置游戏标志（float类型）
+    /// </summary>
+    public void SetFloatFlag(string flagName, float value)
+    {
+        EnsureInitialized();
+        if (globalData != null)
+        {
+            globalData.SetFloatFlag(flagName, value);
+            SaveGlobalData();
+        }
+    }
+
+    /// <summary>
+    /// 获取游戏标志（float类型）
+    /// </summary>
+    /// <returns>标志值，如果不存在则返回 0</returns>
+    public float GetFloatFlag(string flagName)
+    {
+        EnsureInitialized();
+        return globalData != null ? globalData.GetFloatFlag(flagName) : 0f;
     }
 }

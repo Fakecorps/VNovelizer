@@ -1,0 +1,43 @@
+ID,Text_Origin,en
+ui.mainmenu.title,VNovelizer,VNovelizer
+ui.mainmenu.start,开始新游戏,New Game
+ui.mainmenu.load,加载游戏,Load Game
+ui.mainmenu.gallery,画廊,Gallery
+ui.mainmenu.settings,设置,Settings
+ui.mainmenu.exit,退出游戏,Exit Game
+ui.settings.title,Settings,Settings
+ui.settings.volumn.title,音量,Volume
+ui.settings.volumn.mastervolumnlabel,主音量,Master Volume
+ui.settings.volumn.bgmvolumnlabel,背景音乐,BGM Volume
+ui.settings.volumn.sfxvolumnlabel,效果音,SFX Volume
+ui.settings.volumn.voicevolumnlabel,配音音量,Voice Volume
+ui.settings.text.title,文本,Text
+ui.settings.text.textspeedlabel,文本播放速度,Text Speed
+ui.settings.text.autointervallabel,自动播放间隔,Auto Play Interval
+ui.settings.display.title,显示,Display
+ui.settings.display.displaymodelabel,DisplayMode,Display Mode
+ui.settings.display.resolutionlabel,Resolution,Resolution
+ui.settings.language,语言,Language
+ui.pause.save,保存,Save
+ui.pause.load,加载,Load
+ui.pause.settings,设置,Settings
+ui.pause.totitle,返回标题画面,Return to Title
+ui.confirm.yes,是,Yes
+ui.confirm.no,否,No
+ui.gallery.tab.cg,CG,CG
+ui.gallery.tab.scene,场景,Scene
+ui.gallery.tab.music,音乐,Music
+ui.confirm.ok,确定,OK
+ui.slot.blocked,无法覆盖存档,Cannot overwrite save
+ui.slot.invalid,已有存档无法读取。请先检查存档文件和项目设置。,Unable to read this save. Check the file and project settings.
+ui.slot.overwrite,确认覆盖,Overwrite save?
+ui.slot.auto,自动存档,Auto Save
+ui.slot.manual,存档,Save
+ui.slot.changed,存档已变化，请重新选择。,Save changed. Select the slot again.
+ui.slot.failed,保存失败,Save failed
+ui.slot.load,读档,Load
+ui.slot.lose,未保存的当前进度将会丢失。继续读档吗？,Unsaved progress will be lost. Continue?
+ui.slot.delete,确认删除,Delete save?
+ui.slot.empty,[空],[Empty]
+ui.quit.title,退出游戏,Quit
+ui.quit.question,确定要退出游戏吗？,Quit the game?

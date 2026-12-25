@@ -1,91 +1,103 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
-using UnityEngine; // 需要引用 UnityEngine 来打 Log
 
+/// <summary>VNS2 使用 AES-256-CBC 和独立的 HMAC-SHA256 密钥，先认证再解密。</summary>
 public static class AESUtil
 {
-    // 获取配置
-    private static VNProjectConfig Config => VNProjectConfig.Instance;
+    private const string Prefix = "VNS2:";
+    private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
-    // 辅助：获取合法的 Key (32位)
-    private static byte[] GetKey()
+    internal static bool IsAuthenticatedFormat(string value) =>
+        value != null && value.StartsWith(Prefix, StringComparison.Ordinal);
+
+    private static byte[] RequireBytes(string value, int count)
     {
-        string k = Config.Key;
-        if (string.IsNullOrEmpty(k)) k = "DefaultKey1234567890123456789012";
-        // 强制截取或补全到 32 字节
-        return Encoding.UTF8.GetBytes(k.PadRight(32).Substring(0, 32));
+        var bytes = Utf8.GetBytes(value ?? "");
+        if (bytes.Length != count)
+            throw new InvalidOperationException($"存档密钥或旧档 IV 必须是 {count} 个 UTF-8 字节。");
+        return bytes;
     }
 
-    // 辅助：获取合法的 IV (16位)
-    private static byte[] GetIV()
+    // 从同一随机主密钥分别派生加密和认证密钥，避免与旧版 CBC 共用工作密钥。
+    private static byte[] Derive(byte[] key, string purpose)
     {
-        string v = Config.IV;
-        if (string.IsNullOrEmpty(v)) v = "DefaultIV1234567";
-        // 强制截取或补全到 16 字节
-        return Encoding.UTF8.GetBytes(v.PadRight(16).Substring(0, 16));
+        using (var hmac = new HMACSHA256(key))
+            return hmac.ComputeHash(Utf8.GetBytes(Prefix + purpose));
     }
 
-    public static string Encrypt(string plainText)
+    private static byte[] Tag(byte[] key, string payload)
     {
-        if (string.IsNullOrEmpty(plainText)) return "";
+        using (var hmac = new HMACSHA256(Derive(key, "authentication")))
+            return hmac.ComputeHash(Utf8.GetBytes(payload));
+    }
 
-        byte[] keyBytes = GetKey();
-        byte[] ivBytes = GetIV();
-        byte[] inputBytes = Encoding.UTF8.GetBytes(plainText);
+    public static string Encrypt(string plainText) => Encrypt(plainText, VNProjectConfig.Instance.Key);
 
-        try
+    internal static string Encrypt(string plainText, string secret)
+    {
+        byte[] key = RequireBytes(secret, 32);
+        using (var aes = Aes.Create())
         {
-            using (Aes aes = Aes.Create())
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            aes.Key = Derive(key, "encryption");
+            aes.GenerateIV();
+            using (var encryptor = aes.CreateEncryptor())
             {
-                aes.Key = keyBytes;
-                aes.IV = ivBytes;
-                aes.Mode = CipherMode.CBC;
-                aes.Padding = PaddingMode.PKCS7;
-
-                using (ICryptoTransform encryptor = aes.CreateEncryptor())
-                {
-                    byte[] resultBytes = encryptor.TransformFinalBlock(inputBytes, 0, inputBytes.Length);
-                    return Convert.ToBase64String(resultBytes);
-                }
+                var input = Utf8.GetBytes(plainText);
+                var cipher = encryptor.TransformFinalBlock(input, 0, input.Length);
+                string payload = Prefix + Convert.ToBase64String(aes.IV) + ":" + Convert.ToBase64String(cipher);
+                return payload + ":" + Convert.ToBase64String(Tag(key, payload));
             }
         }
-        catch (Exception e)
-        {
-            Debug.LogError($"[AES] 加密失败: {e.Message}");
-            return plainText; // 失败则返回原文，避免数据丢失
-        }
     }
 
-    public static string Decrypt(string encryptedText)
+    public static string Decrypt(string value)
     {
-        if (string.IsNullOrEmpty(encryptedText)) return "";
+        var config = VNProjectConfig.Instance;
+        return Decrypt(value, config.Key, config.IV, config.AllowLegacySaveImport);
+    }
 
-        byte[] keyBytes = GetKey();
-        byte[] ivBytes = GetIV();
-
+    internal static string Decrypt(string value, string secret, string oldIV, bool allowLegacy)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
         try
         {
-            byte[] inputBytes = Convert.FromBase64String(encryptedText);
-
-            using (Aes aes = Aes.Create())
+            var parts = value.Split(':');
+            byte[] key, iv, cipher;
+            if (IsAuthenticatedFormat(value))
             {
-                aes.Key = keyBytes;
-                aes.IV = ivBytes;
+                if (parts.Length != 4) return null;
+                key = RequireBytes(secret, 32);
+                byte[] tag = Convert.FromBase64String(parts[3]);
+                byte[] expected = Tag(key, value.Substring(0, value.LastIndexOf(':')));
+                if (!CryptographicOperations.FixedTimeEquals(expected, tag)) return null;
+                iv = Convert.FromBase64String(parts[1]);
+                cipher = Convert.FromBase64String(parts[2]);
+                key = Derive(key, "encryption");
+            }
+            else
+            {
+                if (!allowLegacy || parts.Length > 2 || string.IsNullOrEmpty(secret)) return null;
+                // 仅旧档沿用原版本按字符补齐的配置约定。
+                key = RequireBytes(secret.PadRight(32).Substring(0, 32), 32);
+                if (parts.Length == 1 && string.IsNullOrEmpty(oldIV)) return null;
+                iv = parts.Length == 1 ? RequireBytes(oldIV.PadRight(16).Substring(0, 16), 16)
+                                      : Convert.FromBase64String(parts[0]);
+                cipher = Convert.FromBase64String(parts[parts.Length - 1]);
+            }
+            using (var aes = Aes.Create())
+            {
                 aes.Mode = CipherMode.CBC;
                 aes.Padding = PaddingMode.PKCS7;
-
-                using (ICryptoTransform decryptor = aes.CreateDecryptor())
-                {
-                    byte[] resultBytes = decryptor.TransformFinalBlock(inputBytes, 0, inputBytes.Length);
-                    return Encoding.UTF8.GetString(resultBytes);
-                }
+                using (var decryptor = aes.CreateDecryptor(key, iv))
+                    return Utf8.GetString(decryptor.TransformFinalBlock(cipher, 0, cipher.Length));
             }
         }
-        catch
+        catch (Exception e) when (e is FormatException || e is CryptographicException ||
+                                  e is InvalidOperationException || e is ArgumentException)
         {
-            // 解密失败（通常是因为 key 不对或者本来就没加密）
-            // 返回 null，让上层逻辑去尝试按明文解析
             return null;
         }
     }

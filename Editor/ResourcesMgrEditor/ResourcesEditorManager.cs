@@ -1,350 +1,248 @@
-﻿using UnityEditor;
+using Alchemy.Editor;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
-using UnityEditor.UIElements;
-using System.IO;
-using System.Collections.Generic;
-using System.Linq;
 
-public class ResourceManagerWindow : EditorWindow
+/// <summary>
+/// 资源管理器 - VNovelizer 的资源浏览与编辑窗口。
+/// 继承自 AlchemyEditorWindow 以自动获得状态持久化能力。
+///
+/// 架构：MVP
+/// - View 层：ResourceToolbarView / ResourceSidebarView / ResourceContentView / ResourceStatusBarView / AudioPlayerView
+/// - Presenter 层：ResourceManagerPresenter
+/// - Service 层：ResourceAssetService / ResourceImportService / AudioPreviewService
+/// - Model 层：ResourceWindowState / ResourceItem / ResType 等（见 Model/ResourceDataModel.cs）
+/// - Helper 层：ResourceStyles / UIElementBuilder（见 Helpers/）
+/// </summary>
+public class ResourcesEditorManager : AlchemyEditorWindow
 {
-    public enum ResType { Background, Video, BGM, SFX, Voice}
-
-    private VisualElement rightPane;
-    private ListView leftMenu;
-    // 换回 TextField 以兼容旧版，或者用 ToolbarSearchField
-    private TextField searchField;
-
-    private ResType currentType = ResType.Background;
-    private string searchKeyword = "";
+    private ResourceManagerPresenter _presenter;
+    private ResourceWindowState _state;
+    // 【Fix-55】当前音频播放器视图：CreateGUI 重建前调用 Dispose 退订静态事件
+    private AudioPlayerView _audioPlayerView;
 
     [MenuItem("VNovelizer/资源管理器 (Resource Manager)", false, 23)]
     public static void ShowWindow()
     {
-        var wnd = GetWindow<ResourceManagerWindow>();
+        var wnd = GetWindow<ResourcesEditorManager>();
         wnd.titleContent = new GUIContent("资源管理器");
         wnd.minSize = new Vector2(1000, 600);
     }
 
-    public void CreateGUI()
-    {
-        var root = rootVisualElement;
-        root.style.backgroundColor = new Color(0.2f, 0.2f, 0.2f);
+    protected override string GetWindowDataPath() => "ProjectSettings/ResourceManagerWindow.json";
 
-        var splitView = new TwoPaneSplitView(0, 200, TwoPaneSplitViewOrientation.Horizontal);
+    protected override void CreateGUI()
+    {
+        if (_presenter != null) _state = _presenter.GetState();
+        else
+        {
+            try { LoadWindowData(GetWindowDataPath()); }
+            catch (System.Exception e) { Debug.LogWarning($"[资源管理器] 窗口状态读取失败：{e.Message}"); }
+            _state = new ResourceWindowState
+            {
+                currentType = currentType,
+                searchKeyword = searchKeyword ?? "",
+                viewMode = viewMode,
+                sortMode = sortMode,
+                cardSize = Mathf.Clamp(cardSize, ResourceStyles.MinCardSize, ResourceStyles.MaxCardSize),
+                showStatusBar = showStatusBar,
+                lastSelectedAssetPath = lastSelectedAssetPath,
+                currentFolder = currentFolder
+            };
+        }
+
+        var root = rootVisualElement;
+        root.Clear();
+        root.style.backgroundColor = GalleryTheme.Hex(GalleryTheme.BgPrimary);
+        root.style.flexDirection = FlexDirection.Column;
+
+        // 2. 创建所有视图
+        // 【Fix-55】重建前释放旧 AudioPlayerView 的静态事件订阅（状态栏切换会整体重建 UI）
+        _audioPlayerView?.Dispose();
+
+        var toolbar = new ResourceToolbarView();
+        var sidebar = new ResourceSidebarView();
+        var content = new ResourceContentView();
+        var statusBar = new ResourceStatusBarView();
+        var audioPlayer = new AudioPlayerView();
+        var trashPanel = new ResourceTrashPanelView(); // 【子文件夹支持】回收站面板
+        _audioPlayerView = audioPlayer;
+
+        // 2.5 标题栏（统一 Gallery Editor 风格）
+        BuildTitleBar(root, toolbar);
+
+        // 3. 组装布局
+        var splitView = new TwoPaneSplitView(0, ResourceStyles.SidebarMinWidth, TwoPaneSplitViewOrientation.Horizontal);
+        splitView.style.flexGrow = 1;
+        root.Add(toolbar.Root);
+
+        var rightContainer = new VisualElement();
+        rightContainer.style.flexDirection = FlexDirection.Column;
+        rightContainer.style.flexGrow = 1;
+        rightContainer.style.backgroundColor = ResourceStyles.Bg;
+        rightContainer.Add(content.Root);
+        rightContainer.Add(trashPanel.Root);
+        rightContainer.Add(audioPlayer.Root);
+        splitView.Add(sidebar.Root);
+        splitView.Add(rightContainer);
         root.Add(splitView);
 
-        // --- 左侧：菜单 ---
-        var leftPane = new VisualElement();
-        leftPane.style.backgroundColor = new Color(0.18f, 0.18f, 0.18f);
-        leftPane.style.paddingTop = 10;
+        // 4. 状态栏（根据配置决定是否显示）
+        root.Add(statusBar.Root);
+        statusBar.Root.style.display = _state.showStatusBar ? DisplayStyle.Flex : DisplayStyle.None;
 
-        var title = new Label("资源分类")
+        // 5. 创建 Presenter 并初始化
+        _presenter = new ResourceManagerPresenter(toolbar, sidebar, content, statusBar, audioPlayer, trashPanel);
+        _presenter.OnStatusBarToggled += () =>
         {
-            style = { fontSize = 14, unityFontStyleAndWeight = FontStyle.Bold, marginLeft = 10, marginBottom = 10, color = new Color(0.7f, 0.7f, 0.7f) }
+            statusBar.Root.style.display = _presenter.GetState().showStatusBar ? DisplayStyle.Flex : DisplayStyle.None;
+            PersistState();
         };
-        leftPane.Add(title);
+        _presenter.Initialize(_state);
 
-        var types = System.Enum.GetValues(typeof(ResType)).Cast<ResType>().ToList();
-        leftMenu = new ListView();
-        leftMenu.itemsSource = types;
-        leftMenu.makeItem = () => new Label() { style = { paddingLeft = 10, paddingTop = 8, paddingBottom = 8, fontSize = 13 } };
-        leftMenu.bindItem = (e, i) => { (e as Label).text = GetTypeName(types[i]); };
-        leftMenu.selectionType = SelectionType.Single;
-
-        leftMenu.selectionChanged += (items) => {
-            foreach (var item in items)
+        // 6. 拖放支持（双模式：Project 窗口资产 → 拖放分配；OS 外部文件 → 导入复制；
+        //    落位到当前浏览的文件夹）
+        rightContainer.RegisterCallback<DragUpdatedEvent>(evt =>
+        {
+            if (_presenter == null || _presenter.IsTrashMode) DragAndDrop.visualMode = DragAndDropVisualMode.Rejected;
+            else if (DragAndDrop.GetGenericData("VnResMoveItems") is System.Collections.Generic.List<string>)
+                DragAndDrop.visualMode = DragAndDropVisualMode.Move;
+            else
             {
-                currentType = (ResType)item;
-                RefreshRightPane();
-                break;
+                bool fromProject = DragAndDrop.paths != null && DragAndDrop.paths.Length > 0 &&
+                    (DragAndDrop.paths[0].StartsWith("Assets/", System.StringComparison.OrdinalIgnoreCase) ||
+                     DragAndDrop.paths[0].StartsWith("Packages/", System.StringComparison.OrdinalIgnoreCase));
+                string category = ResourceAssetService.GetPathFromConfig(_presenter.CurrentType);
+                bool move = fromProject && _presenter.CurrentType != ResType.Video && !string.IsNullOrEmpty(category) &&
+                    DragAndDrop.paths[0].StartsWith(category + "/", System.StringComparison.OrdinalIgnoreCase);
+                DragAndDrop.visualMode = move ? DragAndDropVisualMode.Move :
+                    fromProject && _presenter.CurrentType != ResType.Video ? DragAndDropVisualMode.Link : DragAndDropVisualMode.Copy;
             }
-        };
-
-        leftPane.Add(leftMenu);
-        splitView.Add(leftPane);
-
-        // --- 右侧：内容 ---
-        var rightContainer = new VisualElement();
-        rightContainer.style.paddingTop = 10;
-        rightContainer.style.paddingLeft = 10;
-        rightContainer.style.paddingRight = 10;
-
-        // 工具栏
-        var toolbar = new VisualElement();
-        toolbar.style.flexDirection = FlexDirection.Row;
-        toolbar.style.marginBottom = 10;
-
-        // 【新增】导入按钮
-        var importBtn = new Button(ImportFile) { text = "导入文件...", style = { height = 20, backgroundColor = new Color(0.2f, 0.6f, 0.2f), color = Color.white } };
-
-        searchField = new TextField() { style = { flexGrow = 1, marginLeft = 10 } };
-        // searchField.placeholder = "搜索..."; // 旧版Unity注释掉这行
-        searchField.RegisterValueChangedCallback(evt => {
-            searchKeyword = evt.newValue.ToLower();
-            RefreshRightPane();
+            evt.StopPropagation();
+        });
+        rightContainer.RegisterCallback<DragPerformEvent>(evt =>
+        {
+            if (_presenter == null || _presenter.IsTrashMode) { evt.StopPropagation(); return; }
+            DragAndDrop.AcceptDrag();
+            if (DragAndDrop.GetGenericData("VnResMoveItems") is System.Collections.Generic.List<string> items)
+                _presenter.HandleInternalDrop(items);
+            else _presenter.HandleDroppedPaths(DragAndDrop.paths);
+            evt.StopPropagation();
         });
 
-        var refreshBtn = new Button(RefreshRightPane) { text = "刷新", style = { width = 60 } };
-
-        toolbar.Add(importBtn);
-        toolbar.Add(searchField);
-        toolbar.Add(refreshBtn);
-        rightContainer.Add(toolbar);
-
-        var scrollView = new ScrollView();
-        rightPane = new VisualElement();
-        rightPane.style.flexDirection = FlexDirection.Row;
-        rightPane.style.flexWrap = Wrap.Wrap;
-
-        scrollView.Add(rightPane);
-        rightContainer.Add(scrollView);
-
-        splitView.Add(rightContainer);
-
-        leftMenu.SetSelection(0);
+        // 7. 键盘快捷键
+        rootVisualElement.RegisterCallback<KeyDownEvent>(OnKeyDown);
+        rootVisualElement.RegisterCallback<KeyUpEvent>(OnKeyUp);
+        rootVisualElement.focusable = true;
+        rootVisualElement.Focus();
     }
 
-    // --- 核心功能：导入文件 ---
-    private void ImportFile()
+    private void BuildTitleBar(VisualElement root, ResourceToolbarView toolbar)
     {
-        // 1. 获取目标路径 (Unity Assets 路径)
-        string targetAssetPath = GetPathFromConfig(currentType);
-        if (!Directory.Exists(targetAssetPath))
+        var titleBar = new VisualElement();
+        titleBar.style.flexDirection = FlexDirection.Row;
+        titleBar.style.height = 48;
+        titleBar.style.backgroundColor = GalleryTheme.Hex(GalleryTheme.BgSecondary);
+        titleBar.style.alignItems = Align.Center;
+        titleBar.style.paddingLeft = 16;
+        titleBar.style.paddingRight = 12;
+        titleBar.style.borderBottomWidth = 1;
+        titleBar.style.borderBottomColor = GalleryTheme.Hex(GalleryTheme.Border);
+        root.Add(titleBar);
+
+        var icon = new Image { image = UIElementBuilder.GetIcon("Folder Icon", "d_Folder Icon"), scaleMode = ScaleMode.ScaleToFit };
+        icon.style.width = 18;
+        icon.style.height = 18;
+        icon.style.flexShrink = 0;
+        icon.style.marginRight = 8;
+        icon.pickingMode = PickingMode.Ignore;
+        if (icon.image != null) titleBar.Add(icon);
+
+        var title = new Label("资源管理器")
         {
-            EditorUtility.DisplayDialog("错误", $"目标文件夹不存在：\n{targetAssetPath}\n\n请检查配置文件。", "确定");
-            return;
-        }
-
-        // 2. 打开系统文件选择框
-        string extensionFilter = GetExtensionFilter(currentType);
-        string srcPath = EditorUtility.OpenFilePanel($"导入 {currentType}", "", extensionFilter);
-
-        if (string.IsNullOrEmpty(srcPath)) return; // 用户取消
-
-        // 3. 计算目标绝对路径
-        string fileName = Path.GetFileName(srcPath);
-        // 将 Assets/Resources/... 转换为系统绝对路径
-        string projectRoot = Path.GetDirectoryName(Application.dataPath);
-        string destPath = Path.Combine(projectRoot, targetAssetPath, fileName);
-
-        // 4. 检查重名
-        if (File.Exists(destPath))
-        {
-            bool replace = EditorUtility.DisplayDialog("文件已存在", $"文件 '{fileName}' 已存在，要覆盖吗？", "覆盖", "取消");
-            if (!replace) return;
-        }
-
-        // 5. 复制文件
-        try
-        {
-            File.Copy(srcPath, destPath, true);
-            AssetDatabase.Refresh(); // 强制刷新 Unity 资源数据库
-            Debug.Log($"[ResourceManager] 成功导入: {fileName}");
-            RefreshRightPane();
-        }
-        catch (System.Exception e)
-        {
-            Debug.LogError($"导入失败: {e.Message}");
-        }
-    }
-
-    // --- 核心功能：删除文件 ---
-    private void DeleteAsset(string assetPath)
-    {
-        if (EditorUtility.DisplayDialog("删除确认", $"确定要删除文件吗？\n\n{assetPath}\n\n此操作无法撤销！", "删除", "取消"))
-        {
-            AssetDatabase.DeleteAsset(assetPath);
-            RefreshRightPane();
-        }
-    }
-
-    private void RefreshRightPane()
-    {
-        rightPane.Clear();
-        string path = GetPathFromConfig(currentType);
-
-        if (!Directory.Exists(path)) return;
-
-        // Video 类型在 StreamingAssets 中，需要特殊处理
-        if (currentType == ResType.Video)
-        {
-            RefreshVideoPane(path);
-            return;
-        }
-
-        string filter = GetSearchFilter(currentType);
-        string[] guids = AssetDatabase.FindAssets(filter, new[] { path });
-
-        foreach (var guid in guids)
-        {
-            string assetPath = AssetDatabase.GUIDToAssetPath(guid);
-            string fileName = Path.GetFileNameWithoutExtension(assetPath);
-
-            if (!string.IsNullOrEmpty(searchKeyword) && !fileName.ToLower().Contains(searchKeyword))
-                continue;
-
-            Object asset = AssetDatabase.LoadAssetAtPath<Object>(assetPath);
-            CreateAssetCard(asset, fileName, assetPath);
-        }
-    }
-
-    /// <summary>
-    /// 刷新视频面板（StreamingAssets 中的视频文件）
-    /// </summary>
-    private void RefreshVideoPane(string path)
-    {
-        // 支持的视频文件扩展名
-        string[] videoExtensions = { ".mp4", ".mov", ".webm", ".avi", ".asf", ".wmv" };
-
-        // 获取目录下所有文件
-        string[] allFiles = Directory.GetFiles(path, "*.*", SearchOption.TopDirectoryOnly);
-
-        foreach (string filePath in allFiles)
-        {
-            string extension = Path.GetExtension(filePath).ToLower();
-            
-            // 检查是否是视频文件
-            if (!videoExtensions.Contains(extension))
-                continue;
-
-            string fileName = Path.GetFileNameWithoutExtension(filePath);
-            string assetPath = filePath.Replace('\\', '/');
-
-            // 过滤搜索关键词
-            if (!string.IsNullOrEmpty(searchKeyword) && !fileName.ToLower().Contains(searchKeyword))
-                continue;
-
-            // 对于 StreamingAssets 中的文件，使用 DefaultAsset
-            Object asset = AssetDatabase.LoadAssetAtPath<Object>(assetPath);
-            if (asset == null)
+            style =
             {
-                // 如果无法加载为资源，创建一个占位符对象
-                asset = new UnityEngine.Object();
+                fontSize = 16,
+                unityFontStyleAndWeight = FontStyle.Bold,
+                color = GalleryTheme.Hex(GalleryTheme.TextPrimary),
+                marginRight = 24
             }
-            
-            CreateAssetCard(asset, fileName, assetPath);
-        }
-    }
+        };
+        titleBar.Add(title);
 
-    private void CreateAssetCard(Object asset, string name, string fullPath)
-    {
-        var card = new VisualElement();
-        card.style.width = 120;
-        card.style.height = 140;
-        card.style.marginRight = 10;
-        card.style.marginBottom = 10;
-        card.style.backgroundColor = new Color(0.25f, 0.25f, 0.25f);
-        // 简写边框，如果报错请展开写 borderTopWidth 等
-        card.style.borderTopWidth = 1; card.style.borderBottomWidth = 1;
-        card.style.borderLeftWidth = 1; card.style.borderRightWidth = 1;
-        card.style.borderTopColor = Color.black; card.style.borderBottomColor = Color.black;
-        card.style.borderLeftColor = Color.black; card.style.borderRightColor = Color.black;
-
-        // --- 预览图 ---
-        var icon = new Image();
-        icon.style.width = 100;
-        icon.style.height = 100;
-        icon.style.marginTop = 5;
-        icon.style.alignSelf = Align.Center; // 居中
-        icon.scaleMode = ScaleMode.ScaleToFit;
-
-        Texture2D preview = AssetPreview.GetAssetPreview(asset);
-        if (preview == null) preview = AssetPreview.GetMiniThumbnail(asset);
-        icon.image = preview;
-
-        // --- 文件名 ---
-        var label = new Label(name);
-        label.style.overflow = Overflow.Hidden;
-        label.style.whiteSpace = WhiteSpace.NoWrap;
-        label.style.width = 110;
-        label.style.alignSelf = Align.Center;
-        label.style.unityTextAlign = TextAnchor.MiddleCenter;
-        label.style.fontSize = 11;
-
-        // --- 删除按钮 (悬浮在右上角) ---
-        var delBtn = new Button(() => DeleteAsset(fullPath)) { text = "X" };
-        delBtn.style.position = Position.Absolute;
-        delBtn.style.top = 0;
-        delBtn.style.right = 0;
-        delBtn.style.width = 20;
-        delBtn.style.height = 20;
-        delBtn.style.backgroundColor = new Color(0.8f, 0.2f, 0.2f); // 红色
-        delBtn.style.color = Color.white;
-        delBtn.style.borderTopWidth = 0; delBtn.style.borderBottomWidth = 0;
-        delBtn.style.borderLeftWidth = 0; delBtn.style.borderRightWidth = 0;
-
-        card.Add(icon);
-        card.Add(label);
-        card.Add(delBtn);
-
-        // 交互
-        card.RegisterCallback<MouseDownEvent>(evt => {
-            Selection.activeObject = asset;
-            EditorGUIUtility.PingObject(asset);
-            if (evt.clickCount == 2) AssetDatabase.OpenAsset(asset);
-        });
-
-        rightPane.Add(card);
-    }
-
-    // --- 辅助方法 ---
-
-    private string GetTypeName(ResType type)
-    {
-        switch (type)
+        var subtitle = new Label("Resource Manager")
         {
-            case ResType.Background: return "背景 (Backgrounds)";
-            case ResType.BGM: return "背景音乐 (BGM)";
-            case ResType.SFX: return "音效 (SFX)";
-            case ResType.Voice: return "语音 (Voice)";
-            case ResType.Video: return "视频 (Videos)";
-            default: return type.ToString();
-        }
+            style =
+            {
+                fontSize = 11,
+                color = GalleryTheme.Hex(GalleryTheme.TextMuted)
+            }
+        };
+        titleBar.Add(subtitle);
+
+        titleBar.Add(new VisualElement { style = { flexGrow = 1 } });
+
+        // 刷新按钮
+        var refreshBtn = UIElementBuilder.MakeIconButton(UIElementBuilder.GetIcon("Refresh", "d_Refresh"),
+            "刷新", () => _presenter?.RefreshContent());
+        GalleryStyles.ApplyButton(refreshBtn, GalleryTheme.BgCard, false);
+        refreshBtn.style.height = 30;
+        refreshBtn.style.marginRight = 8;
+        titleBar.Add(refreshBtn);
     }
 
-    private string GetPathFromConfig(ResType type)
+    private void OnKeyDown(KeyDownEvent evt)
     {
-        var config = VNProjectConfig.Instance;
-        if (config == null) return "";
-
-        // Video 类型使用 StreamingAssets，其他使用 Resources
-        if (type == ResType.Video)
-        {
-            return "Assets/StreamingAssets/" + config.VideoResPath;
-        }
-
-        string prefix = "Assets/Resources/";
-        switch (type)
-        {
-            case ResType.Background: return prefix + config.BackgroundResPath;
-            case ResType.BGM: return prefix + config.BgmResPath;
-            case ResType.SFX: return prefix + config.SFXResPath;
-            case ResType.Voice: return prefix + config.VoiceResPath;
-            default: return "";
-        }
+        var focused = rootVisualElement.panel?.focusController?.focusedElement as VisualElement;
+        for (var element = focused; element != null; element = element.parent)
+            if (element is TextField || element.ClassListContains("unity-base-text-field")) return;
+        if (_presenter != null && _presenter.OnKeyDown(evt.keyCode, evt.ctrlKey || evt.commandKey, evt.shiftKey))
+            evt.StopPropagation();
     }
 
-    // 定义不同类型的文件后缀过滤
-    private string GetExtensionFilter(ResType type)
+    private void OnKeyUp(KeyUpEvent evt) { }
+
+    // ===================== AlchemyEditorWindow 持久化字段 =====================
+    // 必须用 [SerializeField] 才能被 SaveWindowData/LoadWindowData 持久化
+    // 通过 _presenter.GetState() 与 _state 同步
+    [SerializeField] private ResType currentType = ResType.Background;
+    [SerializeField] private string searchKeyword = "";
+    [SerializeField] private ViewMode viewMode = ViewMode.Grid;
+    [SerializeField] private SortMode sortMode = SortMode.NameAsc;
+    [SerializeField] private float cardSize = 120f;
+    [SerializeField] private bool showStatusBar = true;
+    [SerializeField] private string lastSelectedAssetPath = "";
+    [SerializeField] private string currentFolder = "";
+
+    private void OnLostFocus() => PersistState();
+
+    private void OnDisable()
     {
-        switch (type)
-        {
-            case ResType.Background: return "png,jpg,jpeg,tga";
-            case ResType.BGM:
-            case ResType.SFX:
-            case ResType.Voice: return "mp3,wav,ogg,aiff";
-            case ResType.Video: return "mp4,mov,webm,avi";
-            default: return "";
-        }
+        PersistState();
+        rootVisualElement.UnregisterCallback<KeyDownEvent>(OnKeyDown);
+        rootVisualElement.UnregisterCallback<KeyUpEvent>(OnKeyUp);
+        _audioPlayerView?.Dispose();
+        _audioPlayerView = null;
+        _presenter = null;
+        AudioPreviewService.Stop();
+        EditorUpdateService.UnregisterCallback();
     }
 
-    private string GetSearchFilter(ResType type)
+    private void PersistState()
     {
-        if (type == ResType.Background) return "t:Sprite";
-        if (type == ResType.BGM || type == ResType.SFX || type == ResType.Voice) return "t:AudioClip";
-        // Video 在 StreamingAssets 中是原始文件，使用 DefaultAsset 或直接查找文件扩展名
-        if (type == ResType.Video) return ""; // 空字符串表示查找所有文件，我们会在 RefreshRightPane 中过滤
-        return "t:Object";
+        if (_presenter != null)
+        {
+            var s = _presenter.GetState();
+            currentType = s.currentType;
+            searchKeyword = s.searchKeyword;
+            viewMode = s.viewMode;
+            sortMode = s.sortMode;
+            cardSize = s.cardSize;
+            showStatusBar = s.showStatusBar;
+            lastSelectedAssetPath = s.lastSelectedAssetPath;
+            currentFolder = s.currentFolder;
+        }
+        try { SaveWindowData(GetWindowDataPath()); }
+        catch (System.Exception e) { Debug.LogWarning($"[资源管理器] 窗口状态保存失败：{e.Message}"); }
     }
 }

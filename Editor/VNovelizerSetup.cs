@@ -1,361 +1,175 @@
 ﻿using UnityEditor;
 using UnityEngine;
 using System.IO;
-using System.Reflection;
-using System.Collections.Generic;
-using System.Text.RegularExpressions;
+using VNovelizer.Editor.Bootstrap;
 
+/// <summary>Show installation and playable-content readiness independently.</summary>
 public class VNovelizerSetup : EditorWindow
 {
-    private static bool isPrimeTweenInstalled = false;
-
-    [MenuItem("VNovelizer/一键初始化 (Setup Wizard)", false, 50)]
+    // priority=1 置于 VNovelizer 菜单最顶部（其余编辑器工具从 16 起）
+    [MenuItem("VNovelizer/一键初始化 (Setup Wizard)", false, 1)]
     public static void ShowWindow()
     {
-        CheckDependencies();
+        if (!VNDependencyBootstrap.IsReady)
+        {
+            VNDependencyBootstrap.ShowStatusWindow();
+            return;
+        }
         GetWindow<VNovelizerSetup>("项目初始化");
     }
 
-    private static void CheckDependencies()
+    private Vector2 _scroll;
+    private string _lastResult;
+    private bool _ready;
+    private static bool HasTmp => Resources.Load<Object>("TMP Settings") != null ||
+        AssetDatabase.LoadAssetAtPath<Object>("Assets/TextMesh Pro/Resources/TMP Settings.asset") != null;
+    private static bool _hasInput;
+    private static System.DateTime _inputStamp;
+    private static bool HasInput
     {
-        System.Type type = System.Type.GetType("PrimeTween.Tween, PrimeTween");
-        if (type == null) type = System.Type.GetType("PrimeTween.Tween, com.kyrylokuzyk.primetween");
-        isPrimeTweenInstalled = (type != null);
+        get
+        {
+            const string path = "ProjectSettings/ProjectSettings.asset";
+            if (!File.Exists(path)) return false;
+            var stamp = File.GetLastWriteTimeUtc(path);
+            if (_inputStamp != stamp)
+            {
+                _hasInput = File.ReadAllText(path).Contains("activeInputHandler: 2");
+                _inputStamp = stamp;
+            }
+            return _hasInput;
+        }
+    }
+    private static bool HasLocale => EditorBuildSettings.TryGetConfigObject(
+        "com.unity.localization.settings",out UnityEngine.Localization.Settings.LocalizationSettings settings) && settings != null;
+
+    private static void Step(bool done,string title,string next)
+    {
+        EditorGUILayout.LabelField((done ? "✓  " : "○  ") + title,EditorStyles.boldLabel);
+        if (!done) EditorGUILayout.LabelField(next,EditorStyles.wordWrappedLabel);
+        GUILayout.Space(4);
     }
 
     private void OnGUI()
     {
-        if (!isPrimeTweenInstalled)
+        _scroll = EditorGUILayout.BeginScrollView(_scroll);
+        GUILayout.Label("从安装到首次试玩",EditorStyles.boldLabel);
+        EditorGUILayout.HelpBox("初始化会注册 Addressables 资源，检查 TMP 和本地化设置，补全源语言 Locale，必要时将 Active Input Handling 设为 Both。可能写入 Assets 与 ProjectSettings。已有美术资源保留在原目录。",MessageType.Info);
+        Step(VNDependencyBootstrap.IsReady,"包依赖","请打开「依赖安装状态与重试」。");
+        Step(VNAddressablesRegistrar.IsManagedMode,"资源组","初始化后检查 VNovelizer 资源组。");
+        Step(HasTmp,"TMP Essential Resources","在导入窗口确认导入。");
+        Step(HasLocale,"本地化设置","请检查 Localization Settings。");
+        Step(HasInput,"输入系统","修改后需要重启编辑器。");
+        using(new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
         {
-            //EditorGUILayout.HelpBox("警告：缺少核心依赖 PrimeTween。请查看文档手动安装。", MessageType.Warning);
+            if (GUILayout.Button("初始化或重新检查依赖",GUILayout.Height(29)))
+            {
+                try { SetupAll(); }
+                catch (System.Exception e) { _lastResult = e.Message; _ready = false; }
+            }
+            if (!string.IsNullOrEmpty(_lastResult)) EditorGUILayout.HelpBox(_lastResult,_ready ? MessageType.Info : MessageType.Warning);
+            EditorGUILayout.Space();
+            bool configured = VNProjectConfig.TryGetInstance(out var cfg) &&
+                Directory.Exists(cfg.GetExcelFolderPath()) && Directory.Exists(cfg.GetCsvOutputPath());
+            Step(configured,"剧本路径","选择 Excel 源目录和 CSV 输出目录，或创建示例。若旧配置无法读取，请先到项目设置修复。");
+            Step(configured && !string.IsNullOrWhiteSpace(cfg.DefaultScriptName),"默认开局（可选）","在剧本管理器选中一个剧本，点击「设为默认开局」。");
+            if (GUILayout.Button("打开项目设置")) SettingsService.OpenProjectSettings("Project/VNovelizer");
+            if (GUILayout.Button("创建三行示例并打开"))
+            {
+                try { CreateSample(); }
+                catch (System.Exception e) { _lastResult = e.Message; _ready = false; }
+            }
+            if (GUILayout.Button("打开剧本管理器")) ScriptManagerWindow.ShowWindow();
+            EditorGUILayout.HelpBox("在任意场景使用「从本行试玩」。正式入口可挂 VNRuntimeInitializer 或调用 StartGame。发布前构建 Addressables。",MessageType.None);
         }
-
-        GUILayout.Label("欢迎使用 VNovelizer！", EditorStyles.boldLabel);
-        GUILayout.Space(10);
-        GUILayout.Label("此工具将帮助您初始化项目结构、安装依赖并导入必要资源。\n(首次运行将跳过已存在的文件，保留用户定制内容)", EditorStyles.wordWrappedLabel);
-        GUILayout.Space(20);
-
-        if (GUILayout.Button("一键初始化项目", GUILayout.Height(40)))
-        {
-            SetupAll();
-        }
+        EditorGUILayout.EndScrollView();
     }
 
-    private static void SetupAll()
+    internal static void CreateSample()
     {
-        string assetsRoot = Application.dataPath;
-
-        // 1. 获取插件包路径
-        var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(VNovelizerSetup).Assembly);
-        string packagePath = packageInfo != null ? packageInfo.resolvedPath : null;
-
-        if (string.IsNullOrEmpty(packagePath))
+        var config=VNProjectSettingsProvider.LoadOrCreateConfig();
+        if (config == null) throw new IOException("配置无法加载，请先在项目设置中修复。");
+        if (config.ExcelSourceFolder == null || config.CsvOutputFolder == null)
         {
-            Debug.LogError("无法定位插件包路径！");
-            return;
+            Directory.CreateDirectory(VNProjectPaths.ExcelFolder);
+            Directory.CreateDirectory(VNProjectPaths.ScriptsFolder);
+            AssetDatabase.Refresh();
+            if (config.ExcelSourceFolder == null) config.ExcelSourceFolder=AssetDatabase.LoadAssetAtPath<DefaultAsset>(VNProjectPaths.ExcelFolder);
+            if (config.CsvOutputFolder == null) config.CsvOutputFolder=AssetDatabase.LoadAssetAtPath<DefaultAsset>(VNProjectPaths.ScriptsFolder);
+        }
+        string dir=config.GetExcelFolderPath(), output=config.GetCsvOutputPath();
+        if (!Directory.Exists(dir) || !Directory.Exists(output)) throw new IOException("请选择有效的剧本路径。");
+        EditorUtility.SetDirty(config);
+        AssetDatabase.SaveAssetIfDirty(config);
+        string name="VN_FirstScene";
+        for(int i=1;ExcelToCsvConverter.FindUniqueWorkbook(dir,name)!=null || File.Exists(Path.Combine(output,name+".csv"));i++)
+            name="VN_FirstScene_"+i;
+        string book=Path.Combine(dir,name+".xlsx");
+        string[] SampleRow(string id, string speaker, string text, string command = "")
+        {
+            var row = new string[14];
+            row[0] = id;
+            row[1] = speaker;
+            row[8] = text;
+            row[12] = command;
+            return row;
         }
 
-        // 2. 创建基础目录 (StreamingAssets, Scenes)
-        CreateDir(assetsRoot, "StreamingAssets");
-        CreateDir(assetsRoot, "StreamingAssets/VNovelizerRes/Videos");
-        CreateDir(assetsRoot, "Scenes");
-
-        // 3. 创建 Resources 根目录
-        CreateDir(assetsRoot, "Resources/VNovelizerRes");
-        string resRootDest = Path.Combine(assetsRoot, "Resources/VNovelizerRes");
-
-        // 4. 精细化复制资源
-        if (!string.IsNullOrEmpty(packagePath))
-        {
-            string resRootSource = Path.Combine(packagePath, "Runtime/PackageDefault/VNovelizerRes");
-
-            if (Directory.Exists(resRootSource))
-            {
-                string[] foldersToCopy = new string[]
-                {
-                    "Audio",
-                    "Backgrounds",
-                    "Characters",
-                    "ExcelVNScripts",
-                    "Fonts",
-                    "VNScripts",
-                    "Materials",
-                    "VFX",
-                    "VNPrefabs"
-                };
-
-                foreach (var folder in foldersToCopy)
-                {
-                    string src = Path.Combine(resRootSource, folder);
-                    string dest = Path.Combine(resRootDest, folder);
-
-                    if (Directory.Exists(src))
-                    {
-                        Debug.Log($"[Setup] 正在复制 {folder}...");
-                        CopyDirectory(src, dest);
-                    }
-                    else
-                    {
-                        Debug.LogWarning($"[Setup] 源文件夹不存在: {folder}");
-                    }
-                }
-
-                // 复制场景
-                string sceneSource = Path.Combine(packagePath, "Runtime/Scenes");
-                string sceneDest = Path.Combine(assetsRoot, "Scenes");
-                if (Directory.Exists(sceneSource))
-                {
-                    CopyDirectory(sceneSource, sceneDest);
-                    AddSceneToBuildSettings("Assets/Scenes/VNMainMenu.unity");
-                    AddSceneToBuildSettings("Assets/Scenes/VNGamePlay.unity");
-                    AddSceneToBuildSettings("Assets/Scenes/VNDebugScene.unity");
-                }
-            }
-        }
-
-        // 5. 创建数据容器和 Config
-        CreateDir(assetsRoot, "Resources/VNovelizerRes/GalleryContent");
-        CreateDir(assetsRoot, "Resources/VNovelizerRes/GalleryContent/CG");
-        CreateDir(assetsRoot, "Resources/VNovelizerRes/GalleryContent/Music");
-        CreateDir(assetsRoot, "Resources/VNovelizerRes/GalleryContent/Scene");
-
-        CreateDataContainer<CGDataContainer>("Assets/Resources/VNovelizerRes/GalleryContent/CG/CGDataContainer.asset");
-        CreateDataContainer<MusicDataContainer>("Assets/Resources/VNovelizerRes/GalleryContent/Music/MusicDataContainer.asset");
-        CreateDataContainer<SceneDataContainer>("Assets/Resources/VNovelizerRes/GalleryContent/Scene/SceneDataContainer.asset");
-
-        string configPath = "Assets/Resources/VNProjectConfig.asset";
-        if (!Directory.Exists(assetsRoot + "/Resources")) Directory.CreateDirectory(assetsRoot + "/Resources");
-
-        if (!File.Exists(assetsRoot + "/Resources/VNProjectConfig.asset"))
-        {
-            var config = ScriptableObject.CreateInstance<VNProjectConfig>();
-            config.ExcelSourceFolder = null;
-            AssetDatabase.CreateAsset(config, configPath);
-            Debug.Log("[VNovelizer Setup] 已创建默认配置文件: " + configPath);
-        }
-
-        // 6. 确保包依赖（PrimeTween scoped registry + Package）
-        EnsureManifestDependencies();
-
-        // 7. 导入 TMP Essential Resources
-        ImportTMPEssentialResources();
-
-        // 8. 配置 Input System 为 Both 模式
-        bool needRestart = ConfigureInputSystemBoth();
-
+        WriteWorkbook(book, ScriptParser.WideHeader.Split(','),
+            SampleRow("01", "", "石阶上，有张纸条在风里打着转。"),
+            SampleRow("02", "纸条", "请替我向明天问好。", "wait(0.3) -> showDialogue(typewriter)&@Confirm:wait(0.2) -> nextline()"),
+            SampleRow("03", "我", "好，明天见。"));
+        ExcelToCsvConverter.ConvertFile(book,output);
         AssetDatabase.Refresh();
-
-        var configObj = AssetDatabase.LoadAssetAtPath<Object>(configPath);
-        if (configObj != null) Selection.activeObject = configObj;
-
-        string completeMsg = "初始化成功！\n\n" +
-            "1. 核心资源已导入 (含字体 SDF)\n" +
-            "2. 数据容器已新建\n" +
-            "3. 场景已配置\n" +
-            "4. 包依赖已写入 manifest.json\n" +
-            "5. TMP Essential Resources 已导入\n" +
-            "6. Input System 已设为 Both 模式";
-
-        if (needRestart)
+        string csv=ScriptFiles.Csv(book,output);
+        VNAddressablesRegistrar.TryAutoRegister(csv,config.VNScriptResPath+"/"+name);
+        bool playable = ScriptLaunch.Check(csv, "01", false, out string error);
+        if (playable && string.IsNullOrWhiteSpace(config.DefaultScriptName))
         {
-            completeMsg += "\n\n请重启 Unity Editor 以使 Input System 配置生效。";
+            config.DefaultScriptName=name;
+            config.DefaultLineId="";
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
         }
-
-        EditorUtility.DisplayDialog("完成", completeMsg, "好的");
+        VNovelizer.Editor.RowPerformanceEditor.RowPerfEditorWindow.OpenForRow(csv,"01");
+        if (!playable)
+            EditorUtility.DisplayDialog("已创建示例，尚未设置开局", error + "\n请完成初始化后在剧本管理器设为默认开局。", "确定");
     }
 
-    private static void CreateDir(string root, string subPath)
+    internal static void WriteWorkbook(string path, params string[][] rows)
     {
-        string path = Path.Combine(root, subPath);
-        if (!Directory.Exists(path)) Directory.CreateDirectory(path);
+        using var wb = new ClosedXML.Excel.XLWorkbook();
+        var sheet = wb.AddWorksheet("Story");
+        for (int i = 0; i < rows.Length; i++)
+            for (int j = 0; j < rows[i].Length; j++)
+                if (rows[i][j] != null) sheet.Cell(i + 1, j + 1).Value = rows[i][j];
+        sheet.Column(9).Width = 44;
+        sheet.Column(13).Width = 72;
+        sheet.SheetView.Freeze(1, 2);
+        wb.SaveAs(path);
     }
 
-    private static void CreateDataContainer<T>(string path) where T : ScriptableObject
+    internal static void EnsureSourceLocale()
     {
-        if (AssetDatabase.LoadAssetAtPath<T>(path) == null)
-        {
-            var so = ScriptableObject.CreateInstance<T>();
-            AssetDatabase.CreateAsset(so, path);
-            Debug.Log($"[VNovelizer Setup] 新建数据容器: {path}");
-        }
+        string code = VNProjectConfig.TryGetInstance(out var cfg) && !string.IsNullOrWhiteSpace(cfg.SourceLocale)
+            ? cfg.SourceLocale : "zh-Hans";
+        VNLocaleBootstrapper.EnsureLocalesAndFallbacks(code, System.Array.Empty<string>());
     }
 
-    private static void CopyDirectory(string sourceDir, string destDir)
+    private void SetupAll()
     {
-        DirectoryInfo dir = new DirectoryInfo(sourceDir);
-        if (!dir.Exists) return;
-
-        if (!Directory.Exists(destDir)) Directory.CreateDirectory(destDir);
-
-        foreach (FileInfo file in dir.GetFiles())
-        {
-            if (file.Extension == ".meta") continue;
-
-            // 排除原始字体文件
-            if (file.Extension == ".ttf" || file.Extension == ".otf") continue;
-
-            // 排除 .asset 文件（仅排除 DataContainer 和 Config，TMP SDF 字体正常复制）
-            if (file.Extension == ".asset")
-            {
-                string fileName = Path.GetFileNameWithoutExtension(file.Name);
-                if (fileName.Contains("DataContainer") || fileName == "VNProjectConfig")
-                    continue;
-            }
-
-            string tempPath = Path.Combine(destDir, file.Name);
-            if (!File.Exists(tempPath))
-            {
-                file.CopyTo(tempPath, false);
-            }
-        }
-
-        foreach (DirectoryInfo subdir in dir.GetDirectories())
-        {
-            string tempPath = Path.Combine(destDir, subdir.Name);
-            CopyDirectory(subdir.FullName, tempPath);
-        }
+        if (!VNDependencyBootstrap.IsReady) { VNDependencyBootstrap.ShowStatusWindow(); return; }
+        int count = VNAddressablesRegistrar.SyncAll();
+        bool triggered = HasTmp || EditorApplication.ExecuteMenuItem("Window/TextMeshPro/Import TMP Essential Resources");
+        VNLocaleBootstrapper.EnsureLocalizationSettings();
+        EnsureSourceLocale();
+        bool restart=ConfigureInputSystemBoth();
+        AssetDatabase.Refresh();
+        _ready=count>0 && HasTmp && HasLocale && HasInput;
+        _lastResult = $"本次登记 {count} 项。"+(_ready ? "基础组件已就绪。" : "请检查上面的未完成项。")+
+            (!triggered ? "找不到 TMP 导入菜单。" : "")+(restart ? "请重启 Unity 以应用输入设置。" : "");
     }
 
-    private static void AddSceneToBuildSettings(string scenePath)
-    {
-        foreach (var scene in EditorBuildSettings.scenes)
-        {
-            if (scene.path == scenePath) return;
-        }
-
-        var original = EditorBuildSettings.scenes;
-        var newSettings = new EditorBuildSettingsScene[original.Length + 1];
-        System.Array.Copy(original, newSettings, original.Length);
-
-        newSettings[newSettings.Length - 1] = new EditorBuildSettingsScene(scenePath, true);
-        EditorBuildSettings.scenes = newSettings;
-    }
-
-    // ===== 6. 初始化包依赖（manifest.json） =====
-    private static void EnsureManifestDependencies()
-    {
-        string manifestPath = Path.Combine(Application.dataPath, "..", "Packages", "manifest.json");
-        if (!File.Exists(manifestPath))
-        {
-            Debug.LogError("[Setup] 找不到 Packages/manifest.json，跳过包依赖配置");
-            return;
-        }
-
-        // 先读取，统一换行符，避免 \r\n 干扰
-        string content = File.ReadAllText(manifestPath).Replace("\r\n", "\n").Replace("\r", "\n");
-
-        bool needRegistry   = !content.Contains("\"com.kyrylokuzyk\"");
-        bool needPrimeTween = !content.Contains("\"com.kyrylokuzyk.primetween\"");
-
-        if (!needRegistry && !needPrimeTween)
-        {
-            Debug.Log("[Setup] 包依赖已就绪，无需修改");
-            return;
-        }
-
-        if (needRegistry)
-        {
-            // manifest.json 固定结构：
-            //   { "dependencies": { ... } }  ← 无 scopedRegistries
-            // 或 { "dependencies": { ... }, "scopedRegistries": [...] }
-            //
-            // 目标：在根对象最末的 } 前插入 scopedRegistries
-            // 方法：找到最后一个 \n} 并替换为 ,\n  "scopedRegistries":[...]\n}
-            string registryJson =
-                ",\n" +
-                "  \"scopedRegistries\": [\n" +
-                "    {\n" +
-                "      \"name\": \"npm\",\n" +
-                "      \"url\": \"https://registry.npmjs.org\",\n" +
-                "      \"scopes\": [\n" +
-                "        \"com.kyrylokuzyk\"\n" +
-                "      ]\n" +
-                "    }\n" +
-                "  ]\n" +
-                "}";
-
-            // 找最后一个 } 的位置（root 对象结尾）
-            int lastIdx = content.LastIndexOf('}');
-            if (lastIdx >= 0)
-            {
-                // 找倒数第二个 }（dependencies 块的闭合括号）的位置
-                int depCloseIdx = content.LastIndexOf('}', lastIdx - 1);
-                if (depCloseIdx >= 0)
-                {
-                    // 在 dependencies } 后插入逗号，然后插入 scopedRegistries，然后接 root }
-                    string before   = content.Substring(0, depCloseIdx + 1); // 包含 dependencies 的 }
-                    string regJson  =
-                        ",\n" +
-                        "  \"scopedRegistries\": [\n" +
-                        "    {\n" +
-                        "      \"name\": \"npm\",\n" +
-                        "      \"url\": \"https://registry.npmjs.org\",\n" +
-                        "      \"scopes\": [\n" +
-                        "        \"com.kyrylokuzyk\"\n" +
-                        "      ]\n" +
-                        "    }\n" +
-                        "  ]\n" +
-                        "}";
-                    content = before + regJson;
-                    File.WriteAllText(manifestPath, content);
-                    Debug.Log("[Setup] 已添加 scoped registry: npm (com.kyrylokuzyk)");
-                }
-                else
-                {
-                    Debug.LogError("[Setup] manifest.json 格式异常，找不到 dependencies 闭合括号");
-                }
-            }
-            else
-            {
-                Debug.LogError("[Setup] manifest.json 格式异常，无法写入 scopedRegistries");
-                return;
-            }
-        }
-
-        if (needPrimeTween)
-        {
-            try
-            {
-                UnityEditor.PackageManager.Client.Add("com.kyrylokuzyk.primetween");
-                Debug.Log("[Setup] 已发起 PrimeTween 安装请求，Unity 将在后台解析版本并安装");
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogWarning("[Setup] PrimeTween 安装请求失败: " + e.Message);
-            }
-        }
-    }
-
-    // ===== 7. 导入 TMP Essential Resources =====
-    private static void ImportTMPEssentialResources()
-    {
-        var tmpSettings = AssetDatabase.LoadAssetAtPath<Object>("Assets/Resources/TMP Settings.asset");
-        if (tmpSettings == null)
-        {
-            tmpSettings = Resources.Load<Object>("TMP Settings");
-        }
-        if (tmpSettings != null)
-        {
-            Debug.Log("[Setup] TMP Essential Resources 已存在，跳过导入");
-            return;
-        }
-
-        try
-        {
-            EditorApplication.ExecuteMenuItem("Window/TextMeshPro/Import TMP Essential Resources");
-            Debug.Log("[Setup] 已触发 TMP Essential Resources 导入");
-        }
-        catch (System.Exception e)
-        {
-            Debug.LogWarning("[Setup] TMP Essential Resources 导入失败: " + e.Message);
-        }
-    }
-
-    // ===== 8. 配置 Input System 为 Both 模式 =====
-    /// <summary>
-    /// 切换 Active Input Handling 为 "Both"，需重启 Editor 生效。
-    /// </summary>
-    /// <returns>true 表示做了修改（需要重启）</returns>
     private static bool ConfigureInputSystemBoth()
     {
         string projectSettingsPath = Path.Combine(Application.dataPath, "..", "ProjectSettings", "ProjectSettings.asset");
@@ -365,6 +179,36 @@ public class VNovelizerSetup : EditorWindow
             return false;
         }
 
+        // 【Fix-3】优先走官方 SerializedObject API 修改（不会误伤文件内其他同名文本，
+        // 也避免 Unity 运行中整体重写该文件造成冲突丢失）；API 不可用时才回退到文本替换。
+        try
+        {
+            var assets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset");
+            if (assets != null && assets.Length > 0)
+            {
+                var so = new SerializedObject(assets[0]);
+                var prop = so.FindProperty("activeInputHandler");
+                if (prop != null)
+                {
+                    if (prop.intValue == 2)
+                    {
+                        Debug.Log("[Setup] Input System 已为 Both 模式，无需修改");
+                        return false;
+                    }
+                    prop.intValue = 2;
+                    so.ApplyModifiedProperties();
+                    AssetDatabase.SaveAssets();
+                    Debug.Log("[Setup] Input System 已切换为 Both 模式（需重启 Editor 生效）");
+                    return true;
+                }
+            }
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[Setup] SerializedObject 修改 activeInputHandler 失败，回退文本替换: " + e.Message);
+        }
+
+        // 回退：文本替换（保留原逻辑，但限制为整字段精确匹配，降低误伤）
         string content = File.ReadAllText(projectSettingsPath);
 
         if (content.Contains("activeInputHandler: 2"))
@@ -398,12 +242,14 @@ public class AutoOpenWizard
 {
     static AutoOpenWizard()
     {
-        if (!EditorPrefs.GetBool("VNovelizer_Setup_Shown", false))
+        string projectKey = "VNovelizer_Setup_Shown:" + Application.dataPath;
+        if (!Application.isBatchMode && !EditorPrefs.GetBool(projectKey, false))
         {
             EditorApplication.delayCall += () =>
             {
+                if (!VNDependencyBootstrap.IsReady) return;
                 VNovelizerSetup.ShowWindow();
-                EditorPrefs.SetBool("VNovelizer_Setup_Shown", true);
+                EditorPrefs.SetBool(projectKey, true);
             };
         }
     }

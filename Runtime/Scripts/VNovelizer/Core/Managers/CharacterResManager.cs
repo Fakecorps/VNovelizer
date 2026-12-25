@@ -29,17 +29,21 @@ public class CharacterResManager : BaseManager<CharacterResManager>
     private void LoadAllCharacterProfiles()
     {
         string loadPath = VNProjectConfig.Instance.CharacterResPath;
-        CharacterProfile[] profiles = Resources.LoadAll<CharacterProfile>(loadPath);
+        // 经资源服务链批量加载（Addressables 按类别 Label / Resources 按文件夹）
+        IList<CharacterProfile> profileList = VNResourceService.LoadAll<CharacterProfile>(loadPath);
 
-        if (profiles == null || profiles.Length == 0)
+        if (profileList == null || profileList.Count == 0)
         {
-            Debug.LogError($"【严重错误】{loadPath} 文件夹是空的，或者文件夹名字写错了！(必须是复数 Characters)");
+            // 角色不是必需资产：未配置任何角色是合法状态（无角色剧也能正常跑）
+            // 不再视为错误——改为 info 提示与创建引导
+            Debug.Log($"[CharacterResManager] 未找到任何角色 Profile（类别 {loadPath}）。" +
+                      $"如需添加角色：使用 VNovelizer → 角色编辑器 → 新建角色（位置自选）。");
             return;
         }
 
-        Debug.Log($"【系统】在 {loadPath} 下发现了 {profiles.Length} 个配置文件");
+        Debug.Log($"【系统】在 {loadPath} 下发现了 {profileList.Count} 个配置文件");
 
-        foreach (CharacterProfile profile in profiles)
+        foreach (CharacterProfile profile in profileList)
         {
             if (profile != null)
             {
@@ -127,16 +131,12 @@ public class CharacterResManager : BaseManager<CharacterResManager>
 
     // ... 下面的代码保持不变 ...
 
-    public Sprite GetCharacterSprite(string characterID, string element)
+    public Sprite GetCharacterSprite(string characterID, string group, string element)
     {
         CharacterProfile profile = GetCharacterProfile(characterID);
         if (profile != null)
         {
-            foreach (ElementSprite emotionSprite in profile.ElementSprites)
-            {
-                if (emotionSprite.Element == element) return emotionSprite.Sprite;
-            }
-            Debug.LogError($"❌ 角色 '{characterID}' 找到了，但是没有名为 '{element}' 的样式图片。");
+            return profile.GetEmotionSprite(group, element);
         }
         return null;
     }
