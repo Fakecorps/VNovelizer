@@ -103,6 +103,7 @@ public class VNManager : BaseManager<VNManager>
     /// 每行播放起始复位；场景切换面板重建时复位后重新广播；回跳/换行键不同自然重播。
     /// </summary>
     private string _lastBoxDialogueLineKey;
+    private bool _replayingPerformanceForTest;
     private string _appendedDialogue, _speakerOverride, _headOverride;
     private VNLoadOperation<TextAsset> _scriptLoad;
     
@@ -2030,21 +2031,48 @@ public class VNManager : BaseManager<VNManager>
     /// 与 <c>PlayCurrentLine</c> 的区别：不碰协程、不写历史进度、不触发 AutoPlay、
     /// 不做自动存档计数——只做纯粹的演出广播，使录制结果只含演出事件。
     /// </summary>
-    public void ReplayImplicitPerformanceForTest()
+    public void ReplayImplicitPerformanceForTest() => ReplayPerformanceForTest(false);
+
+    /// <summary>在与隐式演出相同的行首条件下重播默认模板，供事件对比使用。</summary>
+    public void ReplayDefaultTemplateForTest() => ReplayPerformanceForTest(true);
+
+    private void ReplayPerformanceForTest(bool useTemplate)
     {
         if (CurrentLineIndex < 0 || CurrentLineIndex >= StoryLines.Count) return;
 
-        StoryLine line = StoryLines[CurrentLineIndex];
-        var resolved = ResolveLine(line);
-        SetLineContextForPlay(line, resolved);
+        // 两次录制都从行首开始。一次录制结束时还原正常播放的同行去重状态。
+        var previousKey = _lastBoxDialogueLineKey;
+        var previousContext = CurrentLineContext;
+        bool previousMode = currentDialogueDirectMode;
+        bool previousVoice = isVoiceEnabled;
+        bool previousReplay = _replayingPerformanceForTest;
+        try
+        {
+            _replayingPerformanceForTest = true;
+            _lastBoxDialogueLineKey = null;
+            currentDialogueDirectMode = false;
+            var line = StoryLines[CurrentLineIndex];
+            var resolved = ResolveLine(line);
+            SetLineContextForPlay(line, resolved);
+            if (useTemplate)
+            {
+                CommandManager.GetInstance().ExecuteCommandsInstant(DefaultPerformanceTemplate.BuildText());
+                return;
+            }
 
-        UpdateVisualState(resolved);
-        UpdateCharacterSlots(line);
-        UpdateAudioState(resolved);
-        // 【同行幂等守卫】测试录制路径强制复位：录制需要完整重播隐式演出事件，
-        // 否则同行重复录制时 UpdateDialogue 会被守卫跳过、录制结果不一致。
-        _lastBoxDialogueLineKey = null;
-        UpdateDialogue(line, resolved);
+            UpdateVisualState(resolved);
+            UpdateCharacterSlots(line);
+            UpdateAudioState(resolved);
+            UpdateDialogue(line, resolved);
+        }
+        finally
+        {
+            _lastBoxDialogueLineKey = previousKey;
+            CurrentLineContext = previousContext;
+            currentDialogueDirectMode = previousMode;
+            isVoiceEnabled = previousVoice;
+            _replayingPerformanceForTest = previousReplay;
+        }
     }
 
     public void ToggleAutoPlay()
@@ -2264,6 +2292,7 @@ public class VNManager : BaseManager<VNManager>
 
     private void AddHistoryEntry(string speaker, string text, string voiceID)
     {
+        if (_replayingPerformanceForTest) return;
         GlobalDataManager.GetInstance().AddHistoryLog(speaker, text, voiceID);
         HistoryEntry entry = new HistoryEntry(speaker, text, voiceID);
         EventCenter.GetInstance().EventTrigger(VNGameEvents.AddHistoryEntry, entry);

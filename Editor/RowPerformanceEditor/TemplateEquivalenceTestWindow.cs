@@ -1,8 +1,6 @@
-using System.Collections;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
-using VNovelizer.Core.Commands;
 using VNovelizer.Core.Commands.Chain;
 using VNovelizer.Core.Diagnostics;
 
@@ -186,7 +184,7 @@ namespace VNovelizer.Editor
 
             var manager = VNManager.GetInstance();
             if (manager.StoryLines == null || manager.StoryLines.Count == 0 ||
-                manager.CurrentLineIndex < 0)
+                manager.CurrentLineIndex < 0 || manager.CurrentLineIndex >= manager.StoryLines.Count)
             {
                 _status = "没有已加载的剧本或当前行无效。请先让剧本播放到任意一行。";
                 _finished = false;
@@ -194,34 +192,11 @@ namespace VNovelizer.Editor
                 return;
             }
 
-            MonoManager.GetInstance().StartCoroutine(RunCoroutine(manager));
-        }
-
-        private IEnumerator RunCoroutine(VNManager manager)
-        {
-            var line = manager.StoryLines[manager.CurrentLineIndex];
-            string lineId = line.ID;
-
-            // ---- ① 录制引擎隐式路径 ----
-            var engineRecorder = new PerformanceEventRecorder();
-            engineRecorder.Start();
-            manager.ReplayImplicitPerformanceForTest();
-            yield return null; // 让同帧事件全部落地
-            engineRecorder.Stop();
-            _engineTrace = new List<PerformanceEventRecorder.Entry>(engineRecorder.Entries);
-
-            // ---- ② 录制默认模板命令链 ----
-            // 用 Instant 执行：模板的系统命令同步实现即瞬时呈现终态，
-            // 与引擎四步的"同帧同步"语义一致；异步执行会引入打字机等待，
-            // 使事件跨帧到达而无法在单帧内比对。
+            // 只录制两条同步路径实际广播的事件，避免跨帧混入自动推进或打字完成事件。
+            string lineId = manager.StoryLines[manager.CurrentLineIndex].ID;
             string templateText = DefaultPerformanceTemplate.BuildText();
-
-            var templateRecorder = new PerformanceEventRecorder();
-            templateRecorder.Start();
-            CommandManager.GetInstance().ExecuteCommandsInstant(templateText);
-            yield return null;
-            templateRecorder.Stop();
-            _templateTrace = new List<PerformanceEventRecorder.Entry>(templateRecorder.Entries);
+            _engineTrace = Record(manager.ReplayImplicitPerformanceForTest);
+            _templateTrace = Record(manager.ReplayDefaultTemplateForTest);
 
             // ---- ③ 比对 ----
             // 正式判据 = 事件集合等价（顺序无关）；顺序比对仅作辅助诊断
@@ -235,6 +210,21 @@ namespace VNovelizer.Editor
                       $"模板文本：{templateText}";
             _finished = true;
             Repaint();
+        }
+
+        private static List<PerformanceEventRecorder.Entry> Record(System.Action replay)
+        {
+            var recorder = new PerformanceEventRecorder();
+            recorder.Start();
+            try
+            {
+                replay();
+                return new List<PerformanceEventRecorder.Entry>(recorder.Entries);
+            }
+            finally
+            {
+                recorder.Stop();
+            }
         }
     }
 }

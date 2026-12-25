@@ -222,10 +222,8 @@ namespace VNovelizer.Core.Commands.Chain
 
                     if (string.IsNullOrEmpty(chainCompact))
                     {
-                        // 空链选项：仅描述。**必须恒带尾逗号**（含最后一项）——
-                        // 「继续, }」的尾逗号让切分产生配对空链段；无逗号则
-                        // 「继续」成为孤立奇数段（解析报"缺少命令链"）。
-                        sb.Append(innerIndent).Append(desc).Append(',').Append('\n');
+                        // 第一个逗号分隔描述和空链；后面还有选项时，再分隔下一对。
+                        sb.Append(innerIndent).Append(desc).Append(trailingComma ? ", ," : ",").Append('\n');
                     }
                     else
                     {

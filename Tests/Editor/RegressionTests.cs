@@ -32,6 +32,37 @@ namespace VNovelizer.Tests
                 Invoke<string>(typeof(ExcelToCsvConverter), "EscapeCsvCell", value)));
         }
 
+        [TestCase("rain")]
+        [TestCase("snow")]
+        public void WeatherPrefabsIncludeSoftDotAssetsAsDependencies(string id)
+        {
+            const string folder = "VFX/Particles/";
+            string root = VNAddressablesRegistrar.GetPackageDefaultAssetRoot() + "/";
+            string prefab = folder + id + ".prefab";
+            Assert.IsFalse(Invoke<bool>(typeof(VNAddressablesRegistrar), "IsBuiltinParticleDependency", prefab));
+            var dependencies = UnityEditor.AssetDatabase.GetDependencies(root + prefab, true);
+            foreach (var file in new[] { "VN_SoftDot.mat", "VN_SoftDot.png" })
+            {
+                Assert.IsTrue(Invoke<bool>(typeof(VNAddressablesRegistrar), "IsBuiltinParticleDependency", folder + file));
+                CollectionAssert.Contains(dependencies, root + folder + file);
+            }
+        }
+
+        [TestCase("choice{左, wait(1), 中间空链, , 右, jump(3)}")]
+        [TestCase("choice{跳过, , 继续, wait(1)}")]
+        [TestCase("choice{甲, , 乙, , 丙, }")]
+        [TestCase("choice{进入, choice{\"左,边\", , 右, jump(3)}, 留下, }")]
+        public void FormattedChoicesPreserveEmptyBranches(string input)
+        {
+            var original = ChainParser.Parse(input);
+            Assert.IsEmpty(original.Errors, input);
+            var formatted = ChainSerializer.SerializeFormatted(original.Root);
+            var restored = ChainParser.Parse(formatted);
+            Assert.IsEmpty(restored.Errors, formatted);
+            Assert.IsTrue(ChainSerializer.AreStructurallyEqual(original.Root, restored.Root), formatted);
+            Assert.AreEqual(formatted, ChainSerializer.SerializeFormatted(restored.Root));
+        }
+
         [Test]
         public void DialogueAndCommandsRoundTripAcrossBothLayouts()
         {

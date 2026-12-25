@@ -92,7 +92,7 @@ public static class VNAddressablesRegistrar
         else
         {
             // 新项目：注册包内默认资源（文件本体留在包里）
-            count += RegisterFolderTree(group, GetPackageDefaultFsRoot(), GetPackageDefaultAssetRoot());
+            count += RegisterFolderTree(group, GetPackageDefaultFsRoot(), GetPackageDefaultAssetRoot(), packageDefaults: true);
         }
         count += RegisterWorkspaceTree(group);
 
@@ -619,7 +619,15 @@ public static class VNAddressablesRegistrar
     }
 
 
-    private static int RegisterFolderTree(AddressableAssetGroup group, string fsRoot, string assetRoot)
+    // 包内雨雪预制体直接引用材质和贴图。二者同名，去掉扩展名后会争用同一地址。
+    // 让 Addressables 随预制体收集依赖，不改动已有条目或用户资源的登记规则。
+    private static bool IsBuiltinParticleDependency(string relative)
+    {
+        return relative == "VFX/Particles/VN_SoftDot.mat" || relative == "VFX/Particles/VN_SoftDot.png";
+    }
+
+    private static int RegisterFolderTree(AddressableAssetGroup group, string fsRoot, string assetRoot,
+        bool packageDefaults = false)
     {
         if (group == null || string.IsNullOrEmpty(fsRoot) || !Directory.Exists(fsRoot)) return 0;
 
@@ -634,6 +642,7 @@ public static class VNAddressablesRegistrar
 
             string unified = file.Replace('\\', '/');
             string relative = unified.Substring(fsRoot.Length).TrimStart('/');
+            if (packageDefaults && IsBuiltinParticleDependency(relative)) continue;
             string assetPath = assetRoot + "/" + relative;
             string resourceKey = $"{VNResourceKeys.RootPrefix}/{relative.Substring(0, relative.Length - ext.Length)}";
 
